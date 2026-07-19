@@ -1,0 +1,2145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I and the Village — a dream of Vitebsk</title>
+<style>
+  html, body { margin:0; padding:0; height:100%; overflow:hidden; background:#0a1210; }
+  canvas { display:block; }
+  #ui {
+    position:fixed; left:50%; bottom:18px; transform:translateX(-50%);
+    display:flex; flex-direction:column; align-items:center; gap:8px;
+    font-family: Georgia, 'Times New Roman', serif;
+    opacity:0; transition:opacity .8s ease; pointer-events:none;
+    z-index:10; user-select:none; -webkit-user-select:none;
+  }
+  #ui.show { opacity:1; pointer-events:auto; }
+  #ui.gone { display:none; }
+  .row { display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:center;
+    background:rgba(8,12,14,.55); border:1px solid rgba(255,255,255,.14);
+    border-radius:22px; padding:7px 14px; backdrop-filter: blur(6px); }
+  button {
+    font-family:inherit; font-variant:small-caps; letter-spacing:.08em;
+    background:transparent; color:rgba(240,238,228,.82); border:1px solid rgba(255,255,255,.18);
+    border-radius:14px; padding:3px 11px; font-size:12.5px; cursor:pointer;
+    transition: all .25s ease;
+  }
+  button:hover { border-color:rgba(255,255,255,.55); color:#fff; }
+  button.on { background:rgba(240,235,210,.16); border-color:rgba(255,240,200,.6); color:#fff; }
+  label { display:flex; align-items:center; gap:6px; color:rgba(240,238,228,.62);
+    font-variant:small-caps; letter-spacing:.08em; font-size:12.5px; }
+  input[type=range] { -webkit-appearance:none; width:120px; height:2px;
+    background:rgba(255,255,255,.28); border-radius:2px; outline:none; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:11px; height:11px;
+    border-radius:50%; background:#efe8d4; border:1px solid rgba(0,0,0,.4); cursor:pointer; }
+  #world { width:170px;
+    background:linear-gradient(90deg,#2a9d68 0%,#1c5a8e 22%,#123c8f 25%,#8e1c34 47%,#a72030 50%,#c9932c 72%,#d0a44a 75%,#2a9d68 100%);
+  }
+  .sep { width:1px; height:16px; background:rgba(255,255,255,.18); margin:0 4px; }
+  body.photo { cursor:none; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="ui">
+  <div class="row" id="presetRow">
+    <button data-pre="0">canvas</button>
+    <button data-pre="1">the gaze</button>
+    <button data-pre="2">house ring</button>
+    <button data-pre="3">the wheel</button>
+    <button data-pre="4">blue night</button>
+    <button data-pre="5">festival</button>
+  </div>
+  <div class="row" id="ctrlRow">
+    <button id="bDrift" class="on">drift</button>
+    <button id="bFree">free flight</button>
+    <button id="bReset">reset</button>
+    <div class="sep"></div>
+    <label>world <input id="world" type="range" min="0" max="4" step="0.002" value="0"></label>
+    <button id="bAuto" class="on">auto</button>
+    <div class="sep"></div>
+    <label>speed <input id="speed" type="range" min="0" max="2.5" step="0.01" value="1"></label>
+    <label>touch <button id="bTouch">fine</button></label>
+    <label><button id="bQual">quality · high</button></label>
+    <button id="bPhoto">photo</button>
+  </div>
+</div>
+<script type="module">
+import * as THREE from 'three';
+
+/* ============================================================
+   I AND THE VILLAGE (1911) — a navigable dream of Vitebsk
+   Everything is flat planes of colour; light through stained glass.
+   ============================================================ */
+
+THREE.ColorManagement.enabled = false;   // raw hex passthrough: pigment is authored, not simulated
+
+const PHASE_CYCLE_SEC = 600;             // full turn of the four colour-worlds
+const HOLD_SEC = 4.2;                    // the opening canvas held for a breath
+
+// ---------- renderer / scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace; // passthrough
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.autoClear = true;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#0a1f1c');
+
+// ---------- the opening camera: the painting, exactly ----------
+const CAM0 = {
+  pos: new THREE.Vector3(0, 16, 140),
+  target: new THREE.Vector3(0, 16, 0),
+  fov: 47,
+};
+const camera = new THREE.PerspectiveCamera(CAM0.fov, window.innerWidth/window.innerHeight, 0.1, 4000);
+camera.position.copy(CAM0.pos);
+camera.lookAt(CAM0.target);
+const HALF = Math.tan(THREE.MathUtils.degToRad(CAM0.fov/2)); // canvas unit → world at distance d
+
+// place a point so that, from the opening camera, it appears at canvas coords (nx,ny) ∈ [-1,1]²
+function fromCanvas(nx, ny, d){
+  return new THREE.Vector3(CAM0.pos.x + nx*HALF*d, CAM0.pos.y + ny*HALF*d, CAM0.pos.z - d);
+}
+// apparent size (canvas units) → world units at distance d
+function appSize(u, d){ return u*HALF*d; }
+
+// ---------- global shared uniforms (single source of truth) ----------
+const GU = {
+  uPhase:   { value: 0 },                                    // 0 green · 1 blue · 2 red · 3 gold (wraps at 4)
+  uWaveVec: { value: new THREE.Vector3(0.00070, 0.00028, 0.00052) }, // spatial lag: worlds arrive as travelling waves
+  uCam:     { value: new THREE.Vector3() },
+  uHorizon: { value: new THREE.Color('#12352e') },
+  uNight:   { value: 0 },                                    // weight of the blue world (inner light)
+  uTime:    { value: 0 },
+};
+
+// CPU-side phase window (matches the shader exactly) — drives alphas of stars, ribbons, the eye…
+function phaseWeight(p, c){
+  const d = Math.abs(((p - c + 2) % 4 + 4) % 4 - 2);
+  const t = Math.min(Math.max((d - 0.32) / (1.0 - 0.32), 0), 1);
+  return 1 - t*t*(3 - 2*t);
+}
+let W = { g:1, b:0, r:0, a:0 }; // updated each frame
+
+// ---------- the one shader: light through coloured glass ----------
+const VSH = /* glsl */`
+varying vec3 vWorld;
+varying vec2 vUv;
+#ifdef ATTR_PAL
+attribute vec3 c0; attribute vec3 c1; attribute vec3 c2; attribute vec3 c3;
+attribute vec2 aMisc;
+varying vec3 vC0; varying vec3 vC1; varying vec3 vC2; varying vec3 vC3;
+varying vec2 vMisc;
+#endif
+#ifdef INST_JIT
+attribute float aIJit; varying float vIJit;
+#endif
+uniform float uSize;
+void main(){
+  vUv = uv;
+  #ifdef ATTR_PAL
+    vC0=c0; vC1=c1; vC2=c2; vC3=c3; vMisc=aMisc;
+  #endif
+  #ifdef INST_JIT
+    vIJit = aIJit;
+  #endif
+  vec3 p = position;
+  #ifdef SIZED
+    p.xy *= uSize;
+  #endif
+  #ifdef USE_INSTANCING
+    vec4 wp = modelMatrix * instanceMatrix * vec4(p, 1.0);
+  #else
+    vec4 wp = modelMatrix * vec4(p, 1.0);
+  #endif
+  vWorld = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}`;
+
+const FSH = /* glsl */`
+uniform float uPhase; uniform vec3 uWaveVec; uniform float uAlpha; uniform float uJitter;
+uniform float uInner; uniform float uNight; uniform float uFade; uniform float uTime;
+uniform vec3 uCam; uniform vec3 uHorizon;
+#ifdef ATTR_PAL
+varying vec3 vC0; varying vec3 vC1; varying vec3 vC2; varying vec3 vC3; varying vec2 vMisc;
+#else
+uniform vec3 uPalA; uniform vec3 uPalB; uniform vec3 uPalC; uniform vec3 uPalD;
+#endif
+varying vec3 vWorld; varying vec2 vUv;
+#ifdef INST_JIT
+varying float vIJit;
+#endif
+float wwin(float p, float c){
+  float d = abs(mod(p - c + 2.0, 4.0) - 2.0);
+  return 1.0 - smoothstep(0.32, 1.0, d);
+}
+void main(){
+  float ph = uPhase - dot(vWorld, uWaveVec) + uJitter
+  #ifdef ATTR_PAL
+    + vMisc.y
+  #endif
+  #ifdef INST_JIT
+    + vIJit
+  #endif
+  ;
+  float w0 = wwin(ph, 0.0), w1 = wwin(ph, 1.0), w2 = wwin(ph, 2.0), w3 = wwin(ph, 3.0);
+  float ws = w0 + w1 + w2 + w3;
+  #ifdef ATTR_PAL
+    vec3 col = (vC0*w0 + vC1*w1 + vC2*w2 + vC3*w3) / ws;
+  #else
+    vec3 col = (uPalA*w0 + uPalB*w1 + uPalC*w2 + uPalD*w3) / ws;
+  #endif
+  float a = uAlpha;
+  #ifdef ATTR_PAL
+    a *= vMisc.x;
+  #endif
+  #ifdef EDGE
+    float eb = min(min(vUv.x, 1.0-vUv.x), min(vUv.y, 1.0-vUv.y));
+    float g = 1.0 - smoothstep(0.0, 0.16, eb);
+    col += (col*0.85 + vec3(0.05)) * g * 0.85;
+  #endif
+  #ifdef RIM
+    float rr = length(vUv - 0.5) * 2.0;
+    col += (col*0.8 + vec3(0.06)) * smoothstep(0.72, 1.0, rr) * 0.9;
+  #endif
+  #ifdef TWINKLE
+    float tw = 0.0;
+    #ifdef INST_JIT
+      tw = vIJit;
+    #elif defined(ATTR_PAL)
+      tw = vMisc.y;
+    #endif
+    a *= 0.55 + 0.45 * sin(uTime*2.2 + tw*57.0);
+  #endif
+  col *= 1.0 + uInner * uNight;
+  float dcam = distance(vWorld, uCam);
+  col = mix(col, uHorizon, smoothstep(520.0, 1500.0, dcam) * uFade);
+  gl_FragColor = vec4(col, a);
+}`;
+
+const C = (h)=> new THREE.Color(h);
+
+// pal: [green, blue, red, gold] or null → per-vertex/instance attribute palettes
+function glassMat(o={}){
+  const defines = {};
+  if (!o.pal)   defines.ATTR_PAL = 1;
+  if (o.edge)   defines.EDGE = 1;
+  if (o.rim)    defines.RIM = 1;
+  if (o.twinkle)defines.TWINKLE = 1;
+  if (o.sized)  defines.SIZED = 1;
+  if (o.instJit)defines.INST_JIT = 1;
+  const uniforms = {
+    uPhase:GU.uPhase, uWaveVec:GU.uWaveVec, uCam:GU.uCam, uHorizon:GU.uHorizon,
+    uNight:GU.uNight, uTime:GU.uTime,
+    uAlpha:{ value: o.alpha ?? 1 },
+    uJitter:{ value: o.jitter ?? 0 },
+    uInner:{ value: o.inner ?? 0 },
+    uFade:{ value: o.fade ?? 0.65 },
+    uSize:{ value: o.size ?? 1 },
+  };
+  if (o.pal){
+    uniforms.uPalA = { value: C(o.pal[0]) };
+    uniforms.uPalB = { value: C(o.pal[1]) };
+    uniforms.uPalC = { value: C(o.pal[2]) };
+    uniforms.uPalD = { value: C(o.pal[3]) };
+  }
+  return new THREE.ShaderMaterial({
+    defines, uniforms, vertexShader:VSH, fragmentShader:FSH,
+    side: o.side ?? THREE.DoubleSide,
+    transparent: !!o.transparent,
+    depthWrite: o.depthWrite ?? !o.transparent,
+    depthTest: o.depthTest ?? true,
+    blending: o.blending ?? THREE.NormalBlending,
+  });
+}
+
+// sinless hash (GPU-safe habit; used CPU-side here)
+function hash1(n){ n = (n*127.1) % 1; n = (n*43758.5453) % 1; return ((n*n*3883.71) % 1 + 1) % 1; }
+let SEED = 7;
+function rnd(){ SEED = (SEED*16807) % 2147483647; return (SEED-1)/2147483646; }
+function rr(a,b){ return a + (b-a)*rnd(); }
+function pick(arr){ return arr[Math.floor(rnd()*arr.length)]; }
+
+// ---------- flat-shape helpers (the folk 'sticker' idiom) ----------
+function shapeFromPoints(pts, smooth=true){
+  const v = pts.map(p=>new THREE.Vector2(p[0], p[1]));
+  const sh = new THREE.Shape();
+  if (smooth){
+    sh.moveTo(v[0].x, v[0].y);
+    sh.splineThru(v.slice(1));
+  } else {
+    sh.moveTo(v[0].x, v[0].y);
+    for (let i=1;i<v.length;i++) sh.lineTo(v[i].x, v[i].y);
+  }
+  return sh;
+}
+// a flat coloured cut-out with a dark contour underlay (Chagall's drawn line)
+function sticker(pts, o={}){
+  const g = new THREE.Group();
+  const sh = shapeFromPoints(pts, o.smooth ?? true);
+  const geo = new THREE.ShapeGeometry(sh, o.seg ?? 18);
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox;
+  const cx = (bb.min.x+bb.max.x)/2, cy=(bb.min.y+bb.max.y)/2;
+  const size = Math.max(bb.max.x-bb.min.x, bb.max.y-bb.min.y);
+  if (o.outline !== false){
+    // FrontSide: seen from behind, the figure shows its mirrored colours, not a black cutout
+    const oMat = glassMat({ pal:o.outlinePal ?? ['#101418','#0a1030','#26080c','#241a08'],
+      alpha:1, fade:o.fade, side:THREE.FrontSide });
+    const oMesh = new THREE.Mesh(geo, oMat);
+    const s = 1 + (o.outlineW ?? 0.5)/Math.max(size,0.001)*2;
+    oMesh.scale.set(s,s,1);
+    oMesh.position.set(cx*(1-s), cy*(1-s), -0.12 + (o.z ?? 0));
+    g.add(oMesh);
+  }
+  const mat = glassMat({ pal:o.pal, alpha:o.alpha ?? 1, transparent:(o.alpha??1)<1,
+    depthWrite:o.depthWrite, inner:o.inner ?? 0.35, jitter:o.jitter ?? 0, fade:o.fade });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.z = (o.z ?? 0);
+  g.add(mesh);
+  g.userData.fill = mesh; g.userData.mat = mat;
+  return g;
+}
+// translucent facet overlay (Orphic cut of colour laid over a figure)
+function facetOver(pts, pal, alpha, z, jitter=0){
+  const sh = shapeFromPoints(pts, false);
+  const geo = new THREE.ShapeGeometry(sh, 4);
+  const mat = glassMat({ pal, alpha, transparent:true, depthWrite:false, jitter, inner:0.2 });
+  const m = new THREE.Mesh(geo, mat);
+  m.position.z = z;
+  return m;
+}
+
+// per-face palette attribute writer for non-indexed geometry
+function paintFaces(geo, fn){
+  const pos = geo.attributes.position;
+  const n = pos.count;
+  const c0 = new Float32Array(n*3), c1 = new Float32Array(n*3),
+        c2 = new Float32Array(n*3), c3 = new Float32Array(n*3),
+        misc = new Float32Array(n*2);
+  const A = new THREE.Vector3(), B = new THREE.Vector3(), Cv = new THREE.Vector3();
+  for (let f=0; f<n; f+=3){
+    A.fromBufferAttribute(pos,f); B.fromBufferAttribute(pos,f+1); Cv.fromBufferAttribute(pos,f+2);
+    const cen = A.clone().add(B).add(Cv).multiplyScalar(1/3);
+    const r = fn(cen, f/3); // {pal:[c,c,c,c], alpha, jitter}
+    for (let k=0;k<3;k++){
+      const i = f+k;
+      c0.set([r.pal[0].r, r.pal[0].g, r.pal[0].b], i*3);
+      c1.set([r.pal[1].r, r.pal[1].g, r.pal[1].b], i*3);
+      c2.set([r.pal[2].r, r.pal[2].g, r.pal[2].b], i*3);
+      c3.set([r.pal[3].r, r.pal[3].g, r.pal[3].b], i*3);
+      misc[i*2] = r.alpha ?? 1; misc[i*2+1] = r.jitter ?? 0;
+    }
+  }
+  geo.setAttribute('c0', new THREE.BufferAttribute(c0,3));
+  geo.setAttribute('c1', new THREE.BufferAttribute(c1,3));
+  geo.setAttribute('c2', new THREE.BufferAttribute(c2,3));
+  geo.setAttribute('c3', new THREE.BufferAttribute(c3,3));
+  geo.setAttribute('aMisc', new THREE.BufferAttribute(misc,2));
+}
+
+const animators = [];   // fn(t, dt) called each frame
+const REGISTRY = {};    // named handles for camera path / presets / DBG
+
+/* ============================================================
+   SKY — a dome of cut glass, repainted face by face
+   ============================================================ */
+const SKY_RAMP = {
+  g: ['#0b2b26','#123c33','#1a4f40','#081826','#12324a','#050f12','#1e4a3c'],
+  b: ['#061638','#082050','#0b2c6b','#0d3580','#04102a','#123f8e','#0a2458'],
+  r: ['#450a16','#5f0e1c','#7c1322','#98182a','#33060f','#6e1120','#8c1626'],
+  a: ['#6b4416','#8a5c1f','#a97728','#c49238','#e0b45c','#553510','#93662a'],
+};
+const SKY_ROSE = { g:'#a8556b', b:'#26558e', r:'#c23a44', a:'#e3bc66' };
+{
+  const geo = new THREE.IcosahedronGeometry(1600, 3).toNonIndexed();
+  paintFaces(geo, (cen, fi)=>{
+    const up = cen.y/1600;                       // -1 horizon-under … 1 zenith
+    const band = THREE.MathUtils.clamp(0.5+up*1.15, 0, 1);
+    const h = hash1(fi*0.713);
+    const idx = (v)=> Math.min(6, Math.floor(v));
+    const darkBias = band*4.0 + h*2.6;            // darker toward zenith
+    const rose = (h > 0.94 && band < 0.55 && band > 0.2);
+    const pk = (k)=> rose ? C(SKY_ROSE[k]) : C(SKY_RAMP[k][idx(darkBias % 7)]);
+    return { pal:[pk('g'), pk('b'), pk('r'), pk('a')], alpha:1, jitter:(h-0.5)*0.34 };
+  });
+  const mat = glassMat({ side:THREE.BackSide, fade:0 });
+  const sky = new THREE.Mesh(geo, mat);
+  sky.name = 'sky';
+  sky.renderOrder = -20; sky.frustumCulled = false;
+  scene.add(sky);
+}
+
+/* ============================================================
+   TERRAIN — the emerald ground, a bowl that curves into the sky
+   ============================================================ */
+const LAND_RAMP = {
+  g: ['#155c3b','#1e7a4c','#27955d','#0e4a30','#1a6b44','#0c3f2a'],
+  b: ['#08234f','#0a2c63','#0d3878','#061a3b','#0b3160','#123a6e'],
+  r: ['#6e1220','#8c1827','#a72030','#4f0d18','#7c1626','#921c2c'],
+  a: ['#8a5c22','#a9782d','#c79539','#6e4718','#9a6a2f','#b5863a'],
+};
+const LAND_PATCH = {
+  rose:  { g:'#d1899a', b:'#3a5a9e', r:'#d16a6e', a:'#e3bc66' },
+  ochre: { g:'#b98b3a', b:'#1d4a8a', r:'#b0532e', a:'#d0a44a' },
+};
+function landY(x, z){
+  const r = Math.hypot(x, z-40);
+  const bowl = -34 + Math.pow(r/900, 2.6) * 150;
+  const und = Math.sin(x*0.011)*6 + Math.cos(z*0.013 + x*0.004)*7 + Math.sin((x+z)*0.021)*3;
+  return bowl + und;
+}
+{
+  const geo = new THREE.PlaneGeometry(1500, 1500, 56, 56);
+  geo.rotateX(-Math.PI/2);
+  const pos = geo.attributes.position;
+  for (let i=0;i<pos.count;i++){
+    pos.setY(i, landY(pos.getX(i), pos.getZ(i)));
+  }
+  const nge = geo.toNonIndexed();
+  paintFaces(nge, (cen, fi)=>{
+    const h = hash1(fi*0.317);
+    const patch = hash1(Math.floor(cen.x/70)*13.1 + Math.floor(cen.z/70)*7.7);
+    let pal;
+    if (patch > 0.90) pal = [C(LAND_PATCH.rose.g), C(LAND_PATCH.rose.b), C(LAND_PATCH.rose.r), C(LAND_PATCH.rose.a)];
+    else if (patch > 0.82) pal = [C(LAND_PATCH.ochre.g), C(LAND_PATCH.ochre.b), C(LAND_PATCH.ochre.r), C(LAND_PATCH.ochre.a)];
+    else {
+      const i6 = Math.floor(h*6) % 6;
+      pal = [C(LAND_RAMP.g[i6]), C(LAND_RAMP.b[i6]), C(LAND_RAMP.r[i6]), C(LAND_RAMP.a[i6])];
+    }
+    return { pal, alpha:1, jitter:(h-0.5)*0.4 };
+  });
+  const land = new THREE.Mesh(nge, glassMat({ fade:0.75 }));
+  land.name = 'land';
+  land.renderOrder = -10;
+  scene.add(land);
+}
+
+/* ============================================================
+   FIELDS — striped ribbons of farmland that sweep up into the sky
+   ============================================================ */
+function fieldRibbon(curvePts, width, stripes){
+  const curve = new THREE.CatmullRomCurve3(curvePts);
+  const N = 60;
+  const verts = [], up = new THREE.Vector3(0,1,0);
+  const P = new THREE.Vector3(), T = new THREE.Vector3(), S = new THREE.Vector3();
+  const rows = [];
+  for (let i=0;i<=N;i++){
+    curve.getPointAt(i/N, P); curve.getTangentAt(i/N, T);
+    S.crossVectors(T, up).normalize();
+    if (S.lengthSq() < 0.01) S.set(1,0,0);
+    rows.push([P.clone().addScaledVector(S,-width/2), P.clone().addScaledVector(S, width/2)]);
+  }
+  const posArr = [];
+  for (let i=0;i<N;i++){
+    const [a0,b0] = rows[i], [a1,b1] = rows[i+1];
+    posArr.push(a0,b0,a1,  b0,b1,a1);
+  }
+  const geo = new THREE.BufferGeometry();
+  const fa = new Float32Array(posArr.length*3);
+  posArr.forEach((v,i)=>{ fa[i*3]=v.x; fa[i*3+1]=v.y; fa[i*3+2]=v.z; });
+  geo.setAttribute('position', new THREE.BufferAttribute(fa,3));
+  const uvs = new Float32Array(posArr.length*2); geo.setAttribute('uv', new THREE.BufferAttribute(uvs,2));
+  paintFaces(geo, (cen, fi)=>{
+    const seg = Math.floor(fi/10);            // one colour-band every five quads
+    const s = stripes[seg % stripes.length];
+    return { pal:[C(s[0]),C(s[1]),C(s[2]),C(s[3])], alpha:0.92, jitter:hash1(seg*3.3)*0.3 };
+  });
+  const m = new THREE.Mesh(geo, glassMat({ transparent:true, depthWrite:false, fade:0.7, side:THREE.DoubleSide }));
+  m.name = 'field';
+  m.renderOrder = -5;
+  return m;
+}
+{
+  const stripesA = [
+    ['#1e7a4c','#0a2c63','#8c1827','#a9782d'],
+    ['#27955d','#0d3878','#a72030','#c79539'],
+    ['#d1899a','#26558e','#d16a6e','#e3bc66'],
+    ['#155c3b','#08234f','#6e1220','#8a5c22'],
+  ];
+  scene.add(fieldRibbon([
+    new THREE.Vector3(-380,-24,260), new THREE.Vector3(-300,-18,60),
+    new THREE.Vector3(-260,10,-140), new THREE.Vector3(-290,90,-330),
+    new THREE.Vector3(-380,220,-480),
+  ], 46, stripesA));
+  scene.add(fieldRibbon([
+    new THREE.Vector3(330,-22,300), new THREE.Vector3(290,-16,80),
+    new THREE.Vector3(300,24,-120), new THREE.Vector3(360,120,-300),
+    new THREE.Vector3(470,260,-420),
+  ], 40, stripesA));
+  scene.add(fieldRibbon([
+    new THREE.Vector3(-140,-26,420), new THREE.Vector3(30,-20,470),
+    new THREE.Vector3(210,0,430), new THREE.Vector3(360,80,380),
+    new THREE.Vector3(480,210,330),
+  ], 34, stripesA));
+}
+
+/* ============================================================
+   THE GREAT CIRCLE — sun · moon · wheel · eye, presiding
+   ============================================================ */
+const wheel = new THREE.Group();
+wheel.name = 'wheel';
+{
+  const hub = fromCanvas(0.02, -0.02, 650);
+  const R = appSize(0.53, 650);               // apparent radius ≈ painting's great circle
+  wheel.position.copy(hub);
+  wheel.rotation.x = 0.06; wheel.rotation.y = -0.05;
+  REGISTRY.wheelHub = hub.clone(); REGISTRY.wheelR = R;
+
+  const ringPal = ['#f2f0e6','#cdd8f0','#ff8c3a','#ffd76e'];
+  const paleBlue = ['#8fb3c8','#7d97d8','#e05a2c','#e8b84a'];
+  // concentric annuli
+  const rings = [ [1.0, 0.055, ringPal, 0.8], [0.80, 0.04, paleBlue, 0.5], [0.56, 0.05, ringPal, 0.62], [0.30, 0.035, paleBlue, 0.44] ];
+  for (const [rf, w, pal, al] of rings){
+    const g = new THREE.RingGeometry(R*(rf-w), R*rf, 96);
+    const m = new THREE.Mesh(g, glassMat({ pal, alpha:al, transparent:true, depthWrite:false, inner:0.6, fade:0.35 }));
+    wheel.add(m);
+  }
+  // interior disc — the face of the circle
+  {
+    const g = new THREE.CircleGeometry(R*0.985, 96);
+    const m = new THREE.Mesh(g, glassMat({ pal:['#d8dcd2','#a9bce6','#e8622e','#f2c25e'],
+      alpha:0.16, transparent:true, depthWrite:false, rim:true, inner:0.5, fade:0.3 }));
+    m.position.z = -2;
+    wheel.add(m);
+  }
+  // spokes — the turning of the wheel
+  const spokes = new THREE.Group();
+  for (let i=0;i<16;i++){
+    const a = i/16*Math.PI*2;
+    const g = new THREE.PlaneGeometry(R*0.94, R*0.028);
+    const m = new THREE.Mesh(g, glassMat({ pal: i%2? paleBlue: ringPal,
+      alpha:0.42, transparent:true, depthWrite:false, inner:0.5, fade:0.35 }));
+    m.position.set(Math.cos(a)*R*0.48, Math.sin(a)*R*0.48, 1.5);
+    m.rotation.z = a;
+    spokes.add(m);
+  }
+  wheel.add(spokes);
+  // GOLD: long sun rays
+  const rays = new THREE.Group();
+  for (let i=0;i<12;i++){
+    const a = i/12*Math.PI*2 + 0.13;
+    const len = R*(0.55 + hash1(i*1.7)*0.5);
+    const g = new THREE.PlaneGeometry(len, R*0.05*(0.6+hash1(i*2.3)));
+    const m = new THREE.Mesh(g, glassMat({ pal:['#f2e6b0','#f2e6b0','#ffd76e','#ffd76e'],
+      alpha:0.0, transparent:true, depthWrite:false, fade:0.3 }));
+    m.position.set(Math.cos(a)*(R+len/2)*1.01, Math.sin(a)*(R+len/2)*1.01, -1);
+    m.rotation.z = a;
+    rays.add(m);
+  }
+  wheel.add(rays);
+  // BLUE: moon crescent
+  const crescent = new THREE.Group();
+  {
+    const sh = new THREE.Shape();
+    sh.absarc(0, 0, R*0.42, -Math.PI/2, Math.PI/2, false);
+    const hole = new THREE.Path();
+    hole.absarc(-R*0.13, 0, R*0.38, Math.PI/2, -Math.PI/2, true);
+    sh.holes.push(hole);
+    const m = new THREE.Mesh(new THREE.ShapeGeometry(sh, 48),
+      glassMat({ pal:['#dfe8f6','#eef4ff','#f6e3d0','#fff2cf'], alpha:0.0, transparent:true, depthWrite:false, inner:0.9, fade:0.2 }));
+    m.position.z = 3;
+    crescent.add(m);
+  }
+  wheel.add(crescent);
+  // GREEN: the watching eye
+  const eye = new THREE.Group();
+  {
+    const lid = sticker([[ -R*0.5,0],[ -R*0.22,R*0.16],[0,R*0.2],[R*0.22,R*0.16],[R*0.5,0],[R*0.22,-R*0.16],[0,-R*0.2],[-R*0.22,-R*0.16]],
+      { pal:['#f0eee2','#dfe8f6','#f6d8c8','#f6e8c8'], alpha:0.9, outlineW:R*0.02, z:0 });
+    const iris = new THREE.Mesh(new THREE.CircleGeometry(R*0.13, 40),
+      glassMat({ pal:['#1c6b46','#28448e','#8c2030','#8a6a24'], alpha:0.95, transparent:true, depthWrite:false }));
+    iris.position.z = 0.6;
+    const pupil = new THREE.Mesh(new THREE.CircleGeometry(R*0.05, 32),
+      glassMat({ pal:['#0c1210','#0a1030','#26080c','#241a08'], alpha:1, transparent:true, depthWrite:false }));
+    pupil.position.z = 1.0;
+    eye.add(lid, iris, pupil);
+    eye.position.z = 4;
+  }
+  wheel.add(eye);
+  // RED: licks of flame riding the rim
+  const flames = new THREE.Group();
+  for (let i=0;i<20;i++){
+    const a = i/20*Math.PI*2;
+    const g = new THREE.PlaneGeometry(R*0.16, R*0.05);
+    const m = new THREE.Mesh(g, glassMat({ pal:['#ff8c3a','#ff8c3a','#ffb03a','#ffb03a'],
+      alpha:0.0, transparent:true, depthWrite:false, fade:0.3 }));
+    m.position.set(Math.cos(a)*R*1.04, Math.sin(a)*R*1.04, 2);
+    m.rotation.z = a + Math.PI/2 + 0.5;
+    flames.add(m);
+  }
+  wheel.add(flames);
+  scene.add(wheel);
+
+  animators.push((t, dt)=>{
+    wheel.rotation.z += dt * (0.016 + W.r*0.11);
+    spokes.children.forEach((s,i)=>{ s.material.uniforms.uAlpha.value = 0.34 + 0.16*Math.sin(t*0.3+i); });
+    rays.children.forEach((r,i)=>{
+      r.material.uniforms.uAlpha.value = W.a * (0.32 + 0.18*Math.sin(t*0.7 + i*1.9));
+      r.scale.x = 0.85 + 0.3*Math.sin(t*0.5 + i*2.2)* W.a;
+    });
+    crescent.children[0].material.uniforms.uAlpha.value = W.b * 0.75;
+    eye.visible = W.g > 0.02;
+    eye.children.forEach(ch=>{
+      const mats = ch.userData.mat ? [ch.userData.mat] : (ch.material ? [ch.material] : []);
+      mats.forEach(m=>{ if (m.uniforms) m.uniforms.uAlpha.value = W.g * (m === ch.userData.mat ? 0.85 : m.uniforms.uAlpha.value); });
+    });
+    // simpler: scale the whole eye in and out with the green world
+    eye.scale.setScalar(0.25 + 0.75*W.g);
+    eye.rotation.z = -wheel.rotation.z;  // the eye stays level while the wheel turns
+    flames.children.forEach((f,i)=>{
+      f.material.uniforms.uAlpha.value = W.r * (0.4 + 0.3*Math.sin(t*3.1 + i*2.6));
+      f.scale.y = 1 + 0.8*W.r*Math.abs(Math.sin(t*2.2+i));
+    });
+  });
+}
+
+/* ============================================================
+   COLOUR-ZONES — the navigable Orphic discs and wedges
+   Pass behind the red disc and the village burns red.
+   ============================================================ */
+const zones = [];
+function addZone(kind, posV, r, pal, alpha, opts={}){
+  let geo;
+  if (kind === 'disc') geo = new THREE.CircleGeometry(r, 64);
+  else { // wedge: a broad arc segment
+    const sh = new THREE.Shape();
+    sh.moveTo(0,0);
+    sh.absarc(0,0,r, opts.a0 ?? -0.5, opts.a1 ?? 0.9, false);
+    sh.lineTo(0,0);
+    geo = new THREE.ShapeGeometry(sh, 40);
+  }
+  const m = new THREE.Mesh(geo, glassMat({ pal, alpha, transparent:true, depthWrite:false,
+    rim: kind==='disc', inner:0.25, fade:0.4 }));
+  m.name = 'zone';
+  m.position.copy(posV);
+  if (opts.rz) m.rotation.z = opts.rz;
+  if (opts.ry) m.rotation.y = opts.ry;
+  scene.add(m);
+  const home = posV.clone();
+  const ph = rnd()*Math.PI*2, sp = rr(0.02,0.05), amp = opts.amp ?? 14;
+  zones.push({ m, home, ph, sp, amp, spin: rr(-0.02,0.02) });
+  return m;
+}
+{
+  // The painting's own zones, placed on the canvas exactly
+  addZone('disc',  fromCanvas(-0.30,-0.58, 95), appSize(0.40,95),
+    ['#d02832','#8c2260','#e03a2c','#d0742c'], 0.52, { amp:6 });                // the red disc, lower left
+  addZone('wedge', fromCanvas(0.55,-0.72, 88), appSize(0.9,88),
+    ['#1e9a5f','#1c5f8e','#c83a30','#b5942c'], 0.32, { a0:1.8, a1:3.3, amp:6 }); // green ground-wedge lower right
+  addZone('wedge', fromCanvas(-0.72, 0.55, 130), appSize(1.0,130),
+    ['#2a52b8','#1c3ba0','#7a2ab0','#c07a2c'], 0.26, { a0:-1.2, a1:0.2, amp:8 }); // blue wedge upper left
+  addZone('disc',  fromCanvas(0.35, 0.28, 115), appSize(0.30,115),
+    ['#e8e2d0','#b8c8ee','#f0c8b0','#f2ddb0'], 0.22, { amp:8 });                 // pale disc over the gap
+  // Scattered through the wider dream, for the drift to pass behind
+  addZone('disc', new THREE.Vector3(-160, 60, -60), 70, ['#c0242c','#7c1a55','#e03a2c','#d0742c'], 0.36, { amp:18 });
+  addZone('disc', new THREE.Vector3(190, 85, -150), 85, ['#22a05c','#1d5f8e','#c8a02c','#9aa22c'], 0.3, { amp:20, ry:0.5 });
+  addZone('disc', new THREE.Vector3(80, 40, 260), 62, ['#2a52b8','#123c8f','#7a2ab0','#c07a2c'], 0.3, { amp:16, ry:-0.4 });
+  addZone('wedge', new THREE.Vector3(-240, 120, 140), 130, ['#d1899a','#3a5a9e','#d16a6e','#e3bc66'], 0.22, { a0:-0.6, a1:1.1, amp:22, ry:0.7 });
+  addZone('disc', new THREE.Vector3(20, 150, -320), 110, ['#e8e6da','#cdd8f0','#ff8c3a','#ffd76e'], 0.2, { amp:14 });
+  addZone('wedge', new THREE.Vector3(280, 30, 120), 100, ['#1e7a4c','#0d3878','#a72030','#c79539'], 0.24, { a0:2.2, a1:3.9, amp:18, ry:-0.8 });
+}
+// echoes of the great circle: faint rings inside three zones that brighten
+// as the NEXT colour-world approaches — the wheel foretold in the glass
+const echoes = [];
+for (const zi of [0, 5, 8]){
+  const z = zones[zi];
+  const r0 = (z.m.geometry.parameters && z.m.geometry.parameters.radius) ? z.m.geometry.parameters.radius : 60;
+  const ring = new THREE.Mesh(new THREE.RingGeometry(r0*0.55, r0*0.62, 64),
+    glassMat({ pal:['#e8e6da','#cdd8f0','#ff8c3a','#ffd76e'], alpha:0, transparent:true, depthWrite:false }));
+  ring.position.z = 1.5;
+  z.m.add(ring);
+  echoes.push(ring);
+}
+animators.push((t, dt)=>{
+  for (const z of zones){
+    z.m.position.x = z.home.x + Math.sin(t*z.sp + z.ph)*z.amp;
+    z.m.position.y = z.home.y + Math.sin(t*z.sp*0.8 + z.ph*1.7)*z.amp*0.5;
+    z.m.rotation.z += z.spin*dt;
+  }
+  // anticipation: how close the phase is to crossing into the next world
+  const f = ((GU.uPhase.value % 1) + 1) % 1;
+  const antic = Math.max(0, (f-0.55)/0.45);
+  echoes.forEach((e,i)=>{ e.material.uniforms.uAlpha.value = antic*0.5*(0.7+0.3*Math.sin(GU.uTime.value*0.9+i*2)); });
+});
+
+/* ============================================================
+   THE CIRCLE ON THE CANVAS — the painting's own great arcs,
+   near echoes of the far wheel, crossing between man and beast
+   ============================================================ */
+{
+  const R1 = appSize(0.52, 130);
+  const ringA = new THREE.Mesh(new THREE.RingGeometry(R1*0.955, R1, 96),
+    glassMat({ pal:['#efece0','#cdd8f0','#ffb27a','#ffe09a'], alpha:0.55, transparent:true,
+      depthWrite:false, inner:0.6, fade:0.4 }));
+  ringA.position.copy(fromCanvas(0.0, -0.22, 130));
+  const R2 = appSize(0.40, 138);
+  const ringB = new THREE.Mesh(new THREE.RingGeometry(R2*0.945, R2, 96),
+    glassMat({ pal:['#b9cbd8','#9db4e4','#f0946a','#f0cc86'], alpha:0.4, transparent:true,
+      depthWrite:false, inner:0.5, fade:0.4 }));
+  ringB.position.copy(fromCanvas(0.06, -0.16, 138));
+  ringA.name = ringB.name = 'canvasring';
+  scene.add(ringA, ringB);
+  animators.push((t,dt)=>{
+    ringA.rotation.z += dt*0.02;  ringB.rotation.z -= dt*0.016;
+    ringA.material.uniforms.uAlpha.value = 0.45 + 0.15*Math.sin(t*0.4);
+    ringB.material.uniforms.uAlpha.value = 0.32 + 0.12*Math.sin(t*0.33+2);
+  });
+}
+
+/* ============================================================
+   DIAGONALS — the shafts of coloured light that slice all space
+   ============================================================ */
+{
+  const diag = [
+    { nx:0, ny:0, d:240, rz: 0.62, w:34, pal:['#8fd8b0','#7d97d8','#e07a5a','#e8c87a'], al:0.10 },
+    { nx:0, ny:0, d:300, rz:-0.62, w:46, pal:['#e8e6da','#cdd8f0','#ff9c5a','#ffd76e'], al:0.08 },
+    { nx:-0.3, ny:0.2, d:420, rz: 0.98, w:60, pal:['#2a9d68','#2a52b8','#c0242c','#d0a44a'], al:0.09 },
+    { nx:0.4, ny:-0.1, d:520, rz:-1.1, w:70, pal:['#d1899a','#3a5a9e','#d16a6e','#e3bc66'], al:0.07 },
+    { nx:0.1, ny:0.4, d:580, rz: 0.25, w:44, pal:['#8fb3c8','#7d97d8','#e05a2c','#e8b84a'], al:0.07 },
+    { nx:-0.5, ny:-0.3, d:180, rz:-0.35, w:26, pal:['#e8e6da','#cdd8f0','#ff8c3a','#ffd76e'], al:0.08 },
+  ];
+  for (const dd of diag){
+    const g = new THREE.PlaneGeometry(2400, dd.w);
+    const m = new THREE.Mesh(g, glassMat({ pal:dd.pal, alpha:dd.al, transparent:true,
+      depthWrite:false, edge:true, fade:0.2 }));
+    m.name = 'diagonal';
+    m.position.copy(fromCanvas(dd.nx, dd.ny, dd.d));
+    m.rotation.z = dd.rz;
+    scene.add(m);
+  }
+}
+
+/* ============================================================
+   THE WHITE BEAST — filling the left of the canvas, gazing right
+   ============================================================ */
+const beast = new THREE.Group();
+beast.name = 'beast';
+{
+  const BP = fromCanvas(-0.52, 0.18, 75);
+  beast.position.copy(BP);
+  const S = 0.95;
+  beast.scale.setScalar(S);
+  const basePal = ['#e9e7dc','#a9bce6','#f0cdc0','#eedfbc'];
+
+  // head silhouette (ear added separately so it stays sharp)
+  const head = sticker([
+    [-17,-17],[-8,-13.5],[2,-11.5],[9,-10],[13.5,-7],[14.5,-3.5],[13,-0.5],
+    [8,6],[2,10.5],[-3,14],[-9,15],[-13,12.5],[-16.5,6],[-18,-6]
+  ], { pal:basePal, outlineW:0.7, inner:0.5 });
+  beast.add(head);
+  // ears
+  const ear1 = sticker([[-4,13],[-1.5,20],[-4.5,21.5],[-7.5,15]], { pal:basePal, outlineW:0.5, z:0.2, inner:0.5 });
+  const ear2 = sticker([[-8,12],[-6.5,18.5],[-9.5,19.5],[-11.5,13.5]],
+    { pal:['#cfd2c8','#8fa4d4','#dcb8ac','#dccaa8'], outlineW:0.4, z:-0.3, inner:0.4 });
+  beast.add(ear1, ear2);
+  // Orphic facet overlays — the shading planes of the muzzle and brow
+  beast.add(facetOver([[2,10.5],[8,6],[13,-0.5],[6,3]], ['#c6d3de','#8fa8dc','#e8b8a8','#e0c898'], 0.34, 0.5, 0.05));
+  beast.add(facetOver([[-8,-13.5],[2,-11.5],[0,-6],[-9,-8]], ['#cfc8dc','#8098d0','#e0b0b8','#d8c0a0'], 0.28, 0.6, -0.06));
+  beast.add(facetOver([[4,7],[13,-1],[11,-4],[2,4]], ['#f2f0e8','#c8d6f2','#f6ddd0','#f4e8cc'], 0.4, 0.7, 0.1));
+  beast.add(facetOver([[-16,5],[-6,8],[-8,-2],[-16,-4]], ['#dcdcd2','#96abd8','#e8c4b4','#e4d4ac'], 0.25, 0.55, 0.12));
+  // muzzle rose
+  beast.add(facetOver([[8,-10],[14,-7],[14,-2.5],[9,-4]], ['#e0a8ae','#7890cc','#e88a80','#e0bc90'], 0.5, 0.8, 0));
+  // eye — gazing right, toward the man
+  const eyeW = sticker([[-0.9,-1.0],[1.3,-0.4],[2.2,0.6],[0.6,1.2],[-1.4,0.4]],
+    { pal:['#f4f2ea','#dfe8fa','#f8ece4','#f8f0da'], outlineW:0.35, z:1.0, inner:0.8 });
+  eyeW.position.set(1.5, 2.5, 0);
+  eyeW.scale.setScalar(1.35);
+  const pupil = new THREE.Mesh(new THREE.CircleGeometry(0.62, 24),
+    glassMat({ pal:['#141a18','#0c1434','#2a0c10','#241c0a'], alpha:1 }));
+  pupil.position.set(0.85, 0.12, 1.4);      // inside the almond, turned toward the man
+  eyeW.add(pupil);
+  beast.add(eyeW);
+  // nostril + mouth-line
+  const nost = new THREE.Mesh(new THREE.CircleGeometry(0.5, 16),
+    glassMat({ pal:['#2a2a28','#101838','#340e12','#2c240e'], alpha:1 }));
+  nost.position.set(11.8, -4.8, 1.0);
+  beast.add(nost);
+  // the cheek disc — a small pale world within the beast
+  const cheek = new THREE.Mesh(new THREE.CircleGeometry(7.2, 48),
+    glassMat({ pal:['#f4f0e4','#c2d0f0','#f6ded2','#f6ecd4'], alpha:0.5, transparent:true,
+      depthWrite:false, rim:true, inner:0.4 }));
+  cheek.position.set(-4.5, -2, 1.6);
+  beast.add(cheek);
+
+  /* the milkmaid at her stool, milking inside the beast's cheek */
+  const vignette = new THREE.Group();
+  vignette.position.set(-4.5, -2, 2.3);
+  vignette.scale.setScalar(0.9);
+  // little cow, facing left
+  const lc = sticker([[-4.2,0.2],[-3.4,1.6],[-0.5,2.2],[2.2,1.8],[3.2,0.6],[2.6,-0.6],[-1,-1],[-3.6,-0.8]],
+    { pal:['#c8905e','#5a6ea8','#c05848','#c89858'], outlineW:0.3, inner:0.5 });
+  vignette.add(lc);
+  // cow head lowered
+  const lch = sticker([[-4.0,0.6],[-5.4,-0.2],[-5.8,-1.6],[-4.6,-1.8],[-3.6,-0.6]],
+    { pal:['#b8824e','#4e62a0','#b04c40','#b88a4c'], outlineW:0.25, z:0.1, inner:0.5 });
+  vignette.add(lch);
+  // legs
+  for (const lx of [-3.2,-1.8,1.4,2.6]){
+    const leg = new THREE.Mesh(new THREE.PlaneGeometry(0.35, 1.6),
+      glassMat({ pal:['#9a6a3c','#40548c','#984038','#9a763c'], alpha:1 }));
+    leg.position.set(lx, -1.7, 0.02);
+    vignette.add(leg);
+  }
+  // milkmaid — headscarfed, seated, arms to the udder
+  const maid = new THREE.Group();
+  maid.position.set(4.3, -1.1, 0.2);
+  const dress = sticker([[-0.4,2.2],[0.9,2.4],[1.5,0.4],[1.8,-1.4],[-1.2,-1.4],[-0.7,0.6]],
+    { pal:['#b04440','#3a4e9a','#d8504a','#a86438'], outlineW:0.25, inner:0.7 });
+  const headM = sticker([[-0.3,2.2],[0.5,2.9],[1.2,2.5],[0.8,1.8],[0,1.8]],
+    { pal:['#f0e6d2','#c8d4f4','#f4dcc8','#f2e6c6'], outlineW:0.2, z:0.15, inner:0.7 });
+  const arm = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.4),
+    glassMat({ pal:['#e8ddc6','#b8c8ee','#eccfba','#ecdfba'], alpha:1 }));
+  arm.position.set(-1.2, 0.6, 0.3); arm.rotation.z = -0.4;
+  maid.add(dress, headM, arm);
+  vignette.add(maid);
+  // stool + pail + milk
+  const stool = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.3),
+    glassMat({ pal:['#7a5a30','#31447e','#7c3c2c','#7c6030'], alpha:1 }));
+  stool.position.set(5.2, -2.2, 0.1);
+  const pail = sticker([[-0.55,0.6],[0.55,0.6],[0.4,-0.6],[-0.4,-0.6]],
+    { pal:['#d8d4c4','#a9bce6','#dcc4b4','#dcd0ac'], outlineW:0.15, smooth:false });
+  pail.position.set(2.6, -2.2, 0.15); pail.scale.setScalar(0.9);
+  vignette.add(stool, pail);
+  const milks = [];
+  for (let i=0;i<3;i++){
+    const mk = new THREE.Mesh(new THREE.PlaneGeometry(0.12, 0.5),
+      glassMat({ pal:['#ffffff','#eef4ff','#fff2ea','#fff8e2'], alpha:0.9, transparent:true, depthWrite:false }));
+    mk.position.set(2.6, -1.2 - i*0.35, 0.25);
+    vignette.add(mk); milks.push(mk);
+  }
+  beast.add(vignette);
+  animators.push((t)=>{
+    arm.rotation.z = -0.4 + Math.sin(t*4.6)*0.28;          // she keeps milking
+    milks.forEach((mk,i)=>{ mk.material.uniforms.uAlpha.value = 0.5+0.5*Math.sin(t*4.6 - i*1.4); });
+    beast.position.y = BP.y + Math.sin(t*0.14)*1.1;         // the beast breathes in place
+    beast.rotation.z = Math.sin(t*0.08)*0.012;
+  });
+
+  scene.add(beast);
+  beast.updateMatrixWorld(true);
+  REGISTRY.beastEye = pupil.getWorldPosition(new THREE.Vector3());
+  REGISTRY.beastEye.z += 1.5;
+  REGISTRY.beastPos = BP.clone();
+}
+
+/* ============================================================
+   THE GREEN MAN — jewel-green profile, bottom right, gazing left
+   ============================================================ */
+const man = new THREE.Group();
+man.name = 'man';
+{
+  const MP = fromCanvas(0.55, -0.30, 55);
+  man.position.copy(MP);
+  const S = 0.95;
+  man.scale.setScalar(S);
+  const facePal = ['#2e9a5f','#3a5cb0','#c8443c','#9a8a3e'];
+
+  const silh = sticker([
+    [14,-16],[0,-13],[-3,-7],[-6.5,-4.5],[-7.6,-2.6],[-8.2,-1.4],[-7.6,-0.2],
+    [-9,2],[-7.4,4.5],[-6,7.5],[-4,10.5],[0,13],[4,13.2],[7.5,10.5],[9,6],
+    [9.5,0],[12,-7],[15,-13]
+  ], { pal:facePal, outlineW:0.7, inner:0.5 });
+  man.add(silh);
+  // the cap — a slim dark crown-band with a little brim
+  const cap = sticker([[-5.8,8.4],[-3.6,11.2],[0,13.1],[4.0,13.3],[7.4,10.9],[8.6,7.6],[5.2,9.6],[0,10.2],[-3.6,9.6]],
+    { pal:['#16281e','#0a1c4a','#401016','#413313'], outlineW:0.35, z:0.5, inner:0.6 });
+  man.add(cap);
+  const brim = sticker([[-6.6,7.6],[-5.2,8.9],[-3.2,9.4],[-3.8,8.4],[-5.4,7.4]],
+    { pal:['#101c14','#071240','#320c12','#332808'], outlineW:0.2, z:0.6 });
+  man.add(brim);
+  // white brow-and-nose patch (the pale zone of the painting)
+  man.add(facetOver([[-7.6,4.2],[-4.4,7.4],[-2.2,4.2],[-6,0.4]],
+    ['#dff0e2','#c8d6f4','#f2d8cc','#efe6c8'], 0.55, 0.7, 0.04));
+  // cheek facets
+  man.add(facetOver([[-4,-1],[2,2],[5,-3],[-2,-6]], ['#1f7a4a','#2c4a9e','#a83a34','#7c7032'], 0.4, 0.6, -0.05));
+  man.add(facetOver([[3,6],[8,4],[8,-1],[3,1]], ['#3fae74','#4a6cc0','#d85a4a','#ac9a48'], 0.3, 0.65, 0.08));
+  // eye — white almond, pupil turned to the beast
+  const eyeW = sticker([[-5.2,2.0],[-3.6,3.2],[-1.8,2.5],[-3.4,1.3]],
+    { pal:['#f4f2ea','#dfe8fa','#f8ece4','#f8f0da'], outlineW:0.3, z:1.0, inner:0.8 });
+  const pupil = new THREE.Mesh(new THREE.CircleGeometry(0.55, 20),
+    glassMat({ pal:['#141a18','#0c1434','#2a0c10','#241c0a'], alpha:1 }));
+  pupil.position.set(-4.3, 2.3, 1.3);
+  man.add(eyeW, pupil);
+  // red lips
+  const lips = sticker([[-8.5,-0.5],[-6.8,-0.1],[-6.6,-1.3],[-8.3,-2.2]],
+    { pal:['#c03040','#7c3060','#e04848','#c06038'], outlineW:0.2, z:0.9, inner:0.6 });
+  man.add(lips);
+  // necklace of beads with the white ring pendant
+  for (let i=0;i<7;i++){
+    const u = i/6;
+    const bx = -1 + u*9, by = -8.6 - Math.sin(u*Math.PI)*1.4;
+    const bead = new THREE.Mesh(new THREE.CircleGeometry(0.55, 16),
+      glassMat({ pal: i%2? ['#e8e2d0','#c8d4f2','#f0d0b8','#f0e2b8'] : ['#c03848','#4a5cb0','#e05848','#c08438'], alpha:1 }));
+    bead.position.set(bx, by, 0.8);
+    man.add(bead);
+  }
+  const ringP = new THREE.Mesh(new THREE.RingGeometry(0.8, 1.3, 28),
+    glassMat({ pal:['#f0eee2','#dfe8fa','#f8ece4','#f8f0da'], alpha:1 }));
+  ringP.position.set(3.4, -11.3, 0.85);
+  man.add(ringP);
+  // dark collar / coat wedge
+  man.add(facetOver([[0,-13],[14,-16.2],[15,-10.8],[2,-9]],
+    ['#123326','#091638','#2c0c14','#2c2410'], 0.88, 0.4, 0));
+
+  animators.push((t)=>{
+    man.position.y = MP.y + Math.sin(t*0.16 + 2.2)*0.9;
+    man.rotation.z = Math.sin(t*0.07 + 1)*0.010;
+  });
+  scene.add(man);
+  REGISTRY.manEye = new THREE.Vector3(MP.x - 4.3*S, MP.y + 2.3*S, MP.z + 2);
+  REGISTRY.manPos = MP.clone();
+}
+
+/* ============================================================
+   THE THREAD — strung bead-like between beast-eye and man-eye
+   ============================================================ */
+{
+  const A = REGISTRY.beastEye, B = REGISTRY.manEye;
+  const mid = A.clone().lerp(B, 0.5); mid.y -= 1.6;
+  const curve = new THREE.CatmullRomCurve3([A, mid, B]);
+  // thread tube
+  const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 40, 0.14, 6, false),
+    glassMat({ pal:['#f2efdf','#dfe8fa','#ffd9b0','#fff0c8'], alpha:0.85, transparent:true,
+      depthWrite:false, inner:1.2 }));
+  tube.name = 'thread';
+  scene.add(tube);
+  const beads = [];
+  const beadGeo = new THREE.IcosahedronGeometry(0.5, 1);
+  for (let i=1;i<=9;i++){
+    const b = new THREE.Mesh(beadGeo,
+      glassMat({ pal: i%2? ['#ffffff','#eef4ff','#ffe2c8','#fff4d2'] : ['#d8b8c8','#a9bce6','#f0b090','#f0d8a0'],
+        alpha:0.95, transparent:true, depthWrite:false, inner:1.4 }));
+    curve.getPointAt(i/10, b.position);
+    scene.add(b); beads.push(b);
+  }
+  animators.push((t)=>{
+    const pulse = 0.75 + 0.25*Math.sin(t*1.1);
+    tube.material.uniforms.uAlpha.value = 0.55 + 0.35*pulse;
+    beads.forEach((b,i)=>{
+      const s = 0.75 + 0.45*Math.sin(t*1.1 - i*0.7);
+      b.scale.setScalar(Math.max(0.3, s));
+    });
+  });
+  REGISTRY.threadMid = mid.clone();
+}
+
+/* ============================================================
+   THE SPRIG — tree of life in the dark hand; blossoms breathe
+   with the colour-cycle, petals detach and RISE
+   ============================================================ */
+const blossoms = [];
+{
+  const HP = fromCanvas(0.06, -0.80, 48);
+  const sprig = new THREE.Group();
+  sprig.name = 'sprig';
+  sprig.position.copy(HP);
+  // the dark hand
+  const hand = sticker([[-2.5,-3],[-3.2,0],[-1.5,1.9],[0.8,2.1],[2.7,0.8],[2.3,-1.5],[0,-3.4]],
+    { pal:['#26221c','#141c3a','#2c0e12','#2a2210'], outlineW:0.4, inner:0.4 });
+  hand.scale.setScalar(1.5);
+  sprig.add(hand);
+  // thumb
+  const thumb = sticker([[-2.8,-0.5],[-4.4,1.2],[-3.6,2.2],[-1.9,0.9]],
+    { pal:['#302a22','#182042','#341216','#302608'], outlineW:0.3, z:0.2 });
+  thumb.scale.setScalar(1.5);
+  sprig.add(thumb);
+  // stem — a dark flat ribbon rising
+  function stem(px, py, len, ang, w){
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, len),
+      glassMat({ pal:['#1c3020','#101c44','#301418','#2e2812'], alpha:1 }));
+    m.position.set(px, py, 0.5); m.rotation.z = ang;
+    sprig.add(m);
+    return m;
+  }
+  stem(0, 5.5, 9, 0.05, 0.5);
+  stem(-2.4, 9, 6, 0.5, 0.35);
+  stem(2.6, 9.5, 6.5, -0.42, 0.35);
+  stem(-4.4, 13, 4, 0.8, 0.3);
+  stem(4.6, 13.5, 4.2, -0.75, 0.3);
+  stem(0.4, 12.5, 5.5, -0.06, 0.3);
+  // blossoms at the branch tips
+  const tips = [[0,10.6],[-4.2,12.2],[4.6,12.8],[-6,14.8],[6.4,15.4],[0.6,15.6],[-2.2,16.8],[3,17.6],[0.2,18.9]];
+  const petalGeo = new THREE.CircleGeometry(0.62, 12);
+  for (let bi=0; bi<tips.length; bi++){
+    const [bx,by] = tips[bi];
+    const bl = new THREE.Group();
+    bl.position.set(bx, by, 0.8);
+    const petalPal = bi%3===0 ? ['#f2f0e6','#dfe8fa','#ffd9c8','#fff0d2']
+                  : bi%3===1 ? ['#e8a8b8','#a9bce6','#f08878','#f0cc98']
+                  : ['#ffffff','#cdd8f0','#ffb890','#ffe8b0'];
+    for (let p=0;p<6;p++){
+      const pe = new THREE.Mesh(petalGeo, glassMat({ pal:petalPal, alpha:0.95, transparent:true, depthWrite:false, inner:0.9 }));
+      const a = p/6*Math.PI*2;
+      pe.position.set(Math.cos(a)*0.72, Math.sin(a)*0.72, p*0.01);
+      pe.scale.set(1, 0.55, 1); pe.rotation.z = a;
+      bl.add(pe);
+    }
+    const heart = new THREE.Mesh(new THREE.CircleGeometry(0.4, 12),
+      glassMat({ pal:['#c8a030','#7d97d8','#d84838','#e0a838'], alpha:1, transparent:true, depthWrite:false, inner:0.8 }));
+    heart.position.z = 0.08;
+    bl.add(heart);
+    bl.userData.seed = bi;
+    sprig.add(bl); blossoms.push(bl);
+  }
+  scene.add(sprig);
+  REGISTRY.sprigPos = HP.clone().add(new THREE.Vector3(0, 14, 0));
+  animators.push((t)=>{
+    for (const bl of blossoms){
+      const s = bl.userData.seed;
+      // blossoms open and close in time with the slow turn of the worlds
+      const open = 0.30 + 0.70 * (0.5 + 0.5*Math.sin(GU.uPhase.value*Math.PI*0.5 + s*0.8));
+      bl.scale.setScalar(0.35 + open*0.75);
+      bl.rotation.z = Math.sin(t*0.3 + s)*0.3;
+    }
+    sprig.rotation.z = Math.sin(t*0.11)*0.02;
+  });
+}
+
+/* ============================================================
+   POLYPAINTER — many flat coloured polygons merged into one mesh
+   (a house is one draw call)
+   ============================================================ */
+const OUTLINE_PAL = ['#101418','#0a1030','#26080c','#241a08'];
+class PolyPainter {
+  // two parts: outline polys (FrontSide material) and paint polys (DoubleSide) —
+  // so a house seen from behind shows mirrored colour, never a black cutout
+  constructor(){
+    this.out = { pos:[], p0:[], p1:[], p2:[], p3:[], misc:[] };
+    this.fil = { pos:[], p0:[], p1:[], p2:[], p3:[], misc:[] };
+  }
+  _emit(T, pts, pal4, o={}){
+    const v2 = pts.map(p=>new THREE.Vector2(p[0],p[1]));
+    const tris = THREE.ShapeUtils.triangulateShape(v2, []);
+    const z = o.z ?? 0, al = o.alpha ?? 1, jit = o.jitter ?? 0;
+    const cols = pal4.map(h=> h.isColor ? h : C(h));
+    for (const tr of tris) for (const idx of tr){
+      const p = v2[idx];
+      T.pos.push(p.x, p.y, z);
+      T.p0.push(cols[0].r, cols[0].g, cols[0].b);
+      T.p1.push(cols[1].r, cols[1].g, cols[1].b);
+      T.p2.push(cols[2].r, cols[2].g, cols[2].b);
+      T.p3.push(cols[3].r, cols[3].g, cols[3].b);
+      T.misc.push(al, jit);
+    }
+  }
+  poly(pts, pal4, o={}){ this._emit(this.fil, pts, pal4, o); }
+  rect(x,y,w,h,pal4,o={}){
+    this.poly([[x-w/2,y-h/2],[x+w/2,y-h/2],[x+w/2,y+h/2],[x-w/2,y+h/2]], pal4, o);
+  }
+  outline(pts, grow, o={}){
+    let cx=0, cy=0; pts.forEach(p=>{cx+=p[0]; cy+=p[1];}); cx/=pts.length; cy/=pts.length;
+    const ex = pts.map(p=>{
+      const dx=p[0]-cx, dy=p[1]-cy, L=Math.hypot(dx,dy)||1;
+      return [p[0]+dx/L*grow, p[1]+dy/L*grow];
+    });
+    this._emit(this.out, ex, o.pal ?? OUTLINE_PAL, { z:(o.z ?? 0)-0.15 });
+  }
+  build(){
+    const g = new THREE.BufferGeometry();
+    const cat = (a,b,w)=> new THREE.BufferAttribute(new Float32Array(a.concat(b)), w);
+    const nOut = this.out.pos.length/3, nFil = this.fil.pos.length/3;
+    g.setAttribute('position', cat(this.out.pos, this.fil.pos, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array((nOut+nFil)*2), 2));
+    g.setAttribute('c0', cat(this.out.p0, this.fil.p0, 3));
+    g.setAttribute('c1', cat(this.out.p1, this.fil.p1, 3));
+    g.setAttribute('c2', cat(this.out.p2, this.fil.p2, 3));
+    g.setAttribute('c3', cat(this.out.p3, this.fil.p3, 3));
+    g.setAttribute('aMisc', cat(this.out.misc, this.fil.misc, 2));
+    g.addGroup(0, nOut, 0);
+    g.addGroup(nOut, nFil, 1);
+    g.computeBoundingSphere();
+    return g;
+  }
+}
+const WINDOW_PAL = ['#1c221c','#ffd98a','#e08838','#c8a24a']; // dark by day, amber at night
+
+const HOUSE_WAYS = {
+  white: { wall:['#e8e4da','#9fb2e2','#e8b7a8','#e6d3ae'], side:['#c9c4b8','#8098d0','#d09a90','#cbb894'], roof:['#2a2e2c','#0c1440','#38101c','#302a12'] },
+  red:   { wall:['#b23033','#4a2a6e','#d84838','#b0622e'], side:['#8c2226','#38205a','#b03028','#8c4c22'], roof:['#e8e4da','#9fb2e2','#f0c8a8','#e6d3ae'] },
+  blue:  { wall:['#5a7a96','#2a4a94','#8c4058','#7c7448'], side:['#42607a','#1c3a80','#703046','#645c38'], roof:['#1c2430','#081038','#2c0c18','#26200e'] },
+  ochre: { wall:['#c49238','#3a5a9e','#c2622c','#d0a44a'], side:['#9a7028','#2c4886','#9a4a20','#a8822c'], roof:['#3a2e1c','#101844','#3c1418','#342a10'] },
+  green: { wall:['#2a7d55','#1c4a8e','#8c3040','#7c8036'], side:['#1e5f40','#123a78','#6e2432','#605e28'], roof:['#e0dccc','#8fa8dc','#e0b8a0','#dccaa0'] },
+};
+function houseGeo(way, w=6, h=4.5, rH=2.6, dp=2.4, jit=0){
+  const cw = HOUSE_WAYS[way];
+  const P = new PolyPainter();
+  const silh = [[-w/2,-h/2],[w/2,-h/2],[w/2+dp,-h/2+0.7],[w/2+dp,h/2+0.5],[w/2,h/2],[0,h/2+rH],[-w/2,h/2]];
+  P.outline(silh, 0.45, { z:0 });
+  P.rect(0, 0, w, h, cw.wall, { z:0, jitter:jit });                                    // front wall
+  P.poly([[-w/2,h/2],[w/2,h/2],[0,h/2+rH]], cw.roof, { z:0.02, jitter:jit });          // gable
+  P.poly([[w/2,-h/2],[w/2+dp,-h/2+0.7],[w/2+dp,h/2+0.5],[w/2,h/2]], cw.side, { z:0.01, jitter:jit }); // naive side
+  P.poly([[w/2,h/2],[w/2+dp,h/2+0.5],[dp*0.75,h/2+rH+0.35],[0,h/2+rH]], cw.roof, { z:0.015, jitter:jit }); // roof side
+  // roof strokes (drawn line along the slopes)
+  P.poly([[-w/2-0.2,h/2-0.05],[0,h/2+rH+0.22],[0,h/2+rH-0.25],[-w/2+0.3,h/2-0.35]], OUTLINE_PAL, { z:0.03 });
+  P.poly([[w/2+0.2,h/2-0.05],[0,h/2+rH+0.22],[0,h/2+rH-0.25],[w/2-0.3,h/2-0.35]], OUTLINE_PAL, { z:0.03 });
+  // door + windows (windows carry the night-glow palette)
+  P.rect(-w*0.22, -h/2+1.1, 1.15, 2.2, ['#241e16','#0e1636','#2a0c10','#241e0a'], { z:0.04 });
+  P.rect(w*0.16, 0.35, 0.95, 0.95, WINDOW_PAL, { z:0.04, jitter:jit });
+  P.rect(-w*0.02, 0.35, 0.95, 0.95, WINDOW_PAL, { z:0.04, jitter:jit+0.05 });
+  P.rect(w*0.16, 0.35, 1.25, 0.16, OUTLINE_PAL, { z:0.05 });
+  P.rect(-w*0.02, 0.35, 1.25, 0.16, OUTLINE_PAL, { z:0.05 });
+  return P.build();
+}
+function churchGeo(jit=0){
+  const P = new PolyPainter();
+  const white = ['#ece8dc','#a9bce6','#eccab4','#ecdcb8'];
+  const shade = ['#cfc8b8','#8098d0','#d0a898','#d0be98'];
+  const domeC = ['#22303c','#0c1848','#3c1020','#2c2614'];
+  // nave
+  P.outline([[-8,-9],[2,-9],[2,-2],[-8,-2]], 0.4);
+  P.rect(-3, -5.5, 10, 7, white, { jitter:jit });
+  P.poly([[-8,-2],[2,-2],[1,0],[-7,0]], shade, { z:0.01, jitter:jit });
+  // tower
+  P.outline([[2,-9],[7,-9],[7,3],[2,3]], 0.4);
+  P.rect(4.5, -3, 5, 12, white, { z:0.02, jitter:jit });
+  P.rect(4.5, -0.2, 5, 0.5, domeC, { z:0.03 });
+  // drum + onion dome
+  P.rect(4.5, 3.6, 3.2, 1.4, shade, { z:0.03, jitter:jit });
+  P.poly([[3.2,4.3],[5.8,4.3],[6.4,5.4],[5.6,6.8],[4.5,8.3],[3.4,6.8],[2.6,5.4]], domeC, { z:0.04, jitter:jit });
+  // cross
+  P.rect(4.5, 9.4, 0.28, 2.2, ['#e8c860','#cdd8f0','#ffb03a','#ffd76e'], { z:0.05 });
+  P.rect(4.5, 9.7, 1.3, 0.26, ['#e8c860','#cdd8f0','#ffb03a','#ffd76e'], { z:0.05 });
+  // windows
+  P.rect(4.5, 1.2, 1.1, 1.8, WINDOW_PAL, { z:0.04, jitter:jit });
+  P.rect(-5, -5, 1.0, 1.6, WINDOW_PAL, { z:0.04, jitter:jit+0.07 });
+  P.rect(-2, -5, 1.0, 1.6, WINDOW_PAL, { z:0.04, jitter:jit+0.12 });
+  // arched door
+  P.rect(0.2, -7.6, 1.6, 2.6, ['#241e16','#0e1636','#2a0c10','#241e0a'], { z:0.04 });
+  return P.build();
+}
+const houseMats = [ glassMat({ fade:0.7, inner:0.45, side:THREE.FrontSide }),
+                    glassMat({ fade:0.7, inner:0.45 }) ];
+const houses = [];   // { g, home, spin, bobP, bobA, rotA }
+function addHouse(kind, pos, scale, rotZ, opts={}){
+  const geo = kind==='church' ? churchGeo(rr(-0.2,0.2)) : houseGeo(kind, 6, 4.5, 2.6, 2.4, rr(-0.2,0.2));
+  const m = new THREE.Mesh(geo, houseMats);
+  const g = new THREE.Group();
+  g.name = 'house-' + kind;
+  g.add(m);
+  g.position.copy(pos);
+  g.scale.setScalar(scale);
+  g.rotation.order = 'YXZ';
+  g.rotation.z = rotZ;
+  if (opts.ry) g.rotation.y = opts.ry;
+  (opts.parent ?? scene).add(g);
+  houses.push({ g, home:pos.clone(), baseZ:rotZ, baseY:opts.ry ?? 0,
+    bobP:rnd()*6.28, bobA: opts.still? 0.4 : rr(0.8,2.2), rotA: opts.still? 0.02 : rr(0.05,0.14), sp:rr(0.08,0.16) });
+  return g;
+}
+
+/* ---- the painted row: houses of the first frame, church among them ---- */
+{
+  addHouse('green', fromCanvas(-0.62, 0.52, 178), 1.7, 0.10, { still:true });
+  addHouse('white', fromCanvas(-0.40, 0.55, 162), 1.6, -0.06, { still:true });
+  addHouse('red',   fromCanvas(-0.18, 0.57, 155), 1.55, Math.PI, { still:true });   // frankly upside-down
+  addHouse('blue',  fromCanvas( 0.02, 0.52, 150), 1.5, Math.PI + 0.12, { still:true }); // inverted, tilted
+  addHouse('church',fromCanvas( 0.30, 0.55, 172), 1.35, 0, { still:true });
+  addHouse('ochre', fromCanvas( 0.55, 0.58, 165), 1.5, -0.15, { still:true });
+  addHouse('white', fromCanvas( 0.74, 0.52, 158), 1.4, Math.PI - 0.08, { still:true }); // inverted at right
+  addHouse('blue',  fromCanvas( 0.90, 0.60, 176), 1.5, 0.2, { still:true });
+  addHouse('red',   fromCanvas(-0.82, 0.60, 186), 1.6, 0.05, { still:true });
+}
+
+/* ---- the great carousel-ring of houses, for the drift to thread ---- */
+const ringGroup = new THREE.Group();
+{
+  const RC = fromCanvas(0.05, 0.85, 240);
+  ringGroup.position.copy(RC);
+  ringGroup.lookAt(CAM0.pos);
+  ringGroup.rotateX(-0.55);
+  scene.add(ringGroup);
+  REGISTRY.ringCenter = RC.clone();
+  const RR = 74;
+  const kinds = ['white','red','blue','ochre','green'];
+  for (let i=0;i<14;i++){
+    const a = i/14*Math.PI*2;
+    const pos = new THREE.Vector3(Math.cos(a)*RR, Math.sin(a)*RR, rr(-6,6));
+    const spin = (i%3===0) ? Math.PI : (i%3===1 ? rr(-0.5,0.5) : rr(2.6,3.6));
+    addHouse(kinds[i%5], pos, rr(1.15,1.6), spin, { parent:ringGroup });
+  }
+  const chg = addHouse('church', new THREE.Vector3(Math.cos(1.2)*RR, Math.sin(1.2)*RR, 4), 1.2, Math.PI*0.9, { parent:ringGroup });
+  animators.push((t,dt)=>{ ringGroup.rotateZ(dt*0.006); });
+}
+
+/* ---- scattered dream-houses at every attitude ---- */
+{
+  const spots = [
+    ['white', new THREE.Vector3(-120, 34, -40), 2.0, 0.5, 0.7],
+    ['red',   new THREE.Vector3(150, 70, -110), 2.2, Math.PI+0.3, -0.5],
+    ['ochre', new THREE.Vector3(-200, 90, 60), 1.8, 2.2, 0.9],
+    ['blue',  new THREE.Vector3(90, 120, -240), 2.4, Math.PI-0.2, 0.3],
+    ['green', new THREE.Vector3(240, 45, 60), 1.9, -0.4, -0.9],
+    ['white', new THREE.Vector3(-90, 140, -180), 2.0, Math.PI, 0.5],
+    ['red',   new THREE.Vector3(40, 26, -120), 1.7, 0.15, 0.2],
+    ['church',new THREE.Vector3(-170, 52, -140), 1.9, 0.1, 0.6],
+    ['ochre', new THREE.Vector3(300, 100, -40), 2.1, 1.4, -0.4],
+    ['blue',  new THREE.Vector3(-280, 70, 180), 2.0, Math.PI+0.4, 1.1],
+  ];
+  for (const [k,p,s,rz,ry] of spots) addHouse(k, p, s, rz, { ry });
+}
+animators.push((t)=>{
+  for (const h of houses){
+    h.g.position.y = h.home.y + Math.sin(t*h.sp + h.bobP)*h.bobA;
+    h.g.rotation.z = h.baseZ + Math.sin(t*h.sp*0.7 + h.bobP*1.7)*h.rotA;
+  }
+});
+
+/* ---- far constellations of houses (instanced colour-cards) ---- */
+{
+  const tmpl = [
+    houseGeo('white', 6, 4.5, 2.6, 0.001),
+    houseGeo('red',   6, 4.5, 2.6, 0.001),
+    houseGeo('ochre', 6, 4.5, 2.6, 0.001),
+  ];
+  const MAXI = 90;
+  REGISTRY.farMeshes = [];
+  const farMats = [ glassMat({ fade:0.85, inner:0.5, instJit:true, side:THREE.FrontSide }),
+                    glassMat({ fade:0.85, inner:0.5, instJit:true }) ];
+  for (const tg of tmpl){
+    const im = new THREE.InstancedMesh(tg, farMats, MAXI);
+    const jits = new Float32Array(MAXI);
+    const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), E = new THREE.Euler(), SS = new THREE.Vector3();
+    for (let i=0;i<MAXI;i++){
+      const a = rnd()*Math.PI*2, rad = rr(300, 720);
+      const x = Math.cos(a)*rad, z = Math.sin(a)*rad + 40;
+      const floating = rnd() > 0.62;
+      const y = floating ? rr(30, 230) : landY(x,z) + 5;
+      E.set(floating? rr(-0.4,0.4):0, Math.atan2(-x, -z) + rr(-0.7,0.7), floating? (rnd()>0.5? Math.PI:0) + rr(-0.5,0.5) : rr(-0.1,0.1));
+      Q.setFromEuler(E);
+      SS.setScalar(rr(1.6, 3.2));
+      M.compose(new THREE.Vector3(x,y,z), Q, SS);
+      im.setMatrixAt(i, M);
+      jits[i] = rr(-0.55, 0.55);
+    }
+    tg.setAttribute('aIJit', new THREE.InstancedBufferAttribute(jits, 1));
+    im.name = 'farhouse';
+    im.instanceMatrix.needsUpdate = true;
+    im.frustumCulled = false;
+    scene.add(im);
+    REGISTRY.farMeshes.push(im);
+  }
+}
+
+/* ============================================================
+   THE FOLK — peasant & floating woman, fiddler, lovers, cock, goat
+   All flat, all buoyant, all circling forever.
+   ============================================================ */
+const YAWERS = [];  // groups that yaw-billboard toward the camera
+function folkGroup(pos){
+  const g = new THREE.Group();
+  g.position.copy(pos);
+  g.rotation.order = 'YXZ';
+  scene.add(g); YAWERS.push(g);
+  return g;
+}
+/* the peasant with his scythe, walking his slow endless loop */
+{
+  const target = fromCanvas(-0.10, 0.50, 150);
+  const target2 = fromCanvas(0.10, 0.47, 150);
+  const cenP = target.clone().lerp(target2, 0.5);
+  const orbR = target.distanceTo(target2)/2;
+  const g = folkGroup(target);
+  const S = 1.9; g.scale.setScalar(S);
+  const coat = sticker([[-1.2,3.2],[1.2,3.4],[1.6,0.2],[1.0,-2.4],[-1.0,-2.4],[-1.5,0.2]],
+    { pal:['#1c2018','#0e1638','#2a0e10','#26200c'], outlineW:0.3, inner:0.7 });
+  const head = sticker([[-0.55,3.3],[0.2,3.9],[0.75,3.5],[0.6,2.9],[-0.3,2.8]],
+    { pal:['#e8d4b8','#b8c8ee','#e8b898','#e8d0a0'], outlineW:0.2, z:0.2, inner:0.7 });
+  const hat = sticker([[-0.8,3.7],[0.3,4.3],[1.0,3.8],[0.2,3.55],[-0.5,3.5]],
+    { pal:['#14181a','#0a1240','#28090e','#221c08'], outlineW:0.15, z:0.3 });
+  g.add(coat, head, hat);
+  const legs = [];
+  const legGeo = new THREE.PlaneGeometry(0.42, 2.5); legGeo.translate(0, -1.25, 0);
+  for (const lx of [-0.45, 0.45]){
+    const leg = new THREE.Mesh(legGeo, glassMat({ pal:['#14161a','#0a1240','#28090e','#221c08'], alpha:1 }));
+    leg.position.set(lx, -2.3, 0.1);
+    g.add(leg); legs.push(leg);
+  }
+  // scythe over the shoulder
+  const shaft = new THREE.Mesh(new THREE.PlaneGeometry(0.22, 7.2),
+    glassMat({ pal:['#6a5230','#31447e','#6e3a24','#6e5628'], alpha:1 }));
+  shaft.position.set(0.6, 2.2, 0.35); shaft.rotation.z = 0.45;
+  const blade = sticker([[0,0],[2.6,0.4],[4.2,1.5],[2.4,1.0],[0.4,0.55]],
+    { pal:['#c8ccc4','#a9bce6','#d8b8a8','#d0c8a8'], outlineW:0.2, z:0.4 });
+  blade.position.set(-2.6, 5.0, 0); blade.rotation.z = 0.15;
+  const arm = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.4),
+    glassMat({ pal:['#1c2018','#0e1638','#2a0e10','#26200c'], alpha:1 }));
+  arm.position.set(0.8, 1.6, 0.32); arm.rotation.z = 0.5;
+  g.add(shaft, blade, arm);
+  animators.push((t)=>{
+    const a = t*0.10;           // one slow round ≈ a minute
+    g.position.set(cenP.x + Math.cos(a)*orbR*1.6, cenP.y + Math.sin(t*0.3)*0.8, cenP.z + Math.sin(a)*orbR*1.6);
+    legs[0].rotation.z = Math.sin(t*2.4)*0.45;
+    legs[1].rotation.z = -Math.sin(t*2.4)*0.45;
+    g.position.y += Math.abs(Math.sin(t*2.4))*0.25*S;
+  });
+  g.name = 'peasant'; REGISTRY.peasant = g;
+
+  /* the inverted floating woman he walks toward, forever */
+  const g2 = folkGroup(target2);
+  g2.scale.setScalar(1.9);
+  const dress = sticker([[-1.3,-2.8],[1.5,-2.6],[1.0,0.4],[1.8,2.6],[0.4,2.1],[-0.8,2.7],[-1.6,1.8],[-0.9,0.2]],
+    { pal:['#7a5a9e','#3a4e9a','#c05470','#a87848'], outlineW:0.3, inner:0.9 });
+  const head2 = sticker([[-0.4,-3.6],[0.4,-3.7],[0.7,-3.0],[0.1,-2.7],[-0.6,-3.0]],
+    { pal:['#ecd8bc','#c0cef0','#ecc0a0','#ecd4a4'], outlineW:0.2, z:0.2, inner:0.8 });
+  const arms = [];
+  const armGeo = new THREE.PlaneGeometry(2.2, 0.38); armGeo.translate(1.1, 0, 0);
+  for (const sgn of [-1, 1]){
+    const a2 = new THREE.Mesh(armGeo, glassMat({ pal:['#ecd8bc','#c0cef0','#ecc0a0','#ecd4a4'], alpha:1 }));
+    a2.position.set(sgn*0.7, -1.8, 0.25);
+    a2.rotation.z = sgn>0 ? 0.7 : Math.PI-0.7;
+    g2.add(a2); arms.push(a2);
+  }
+  g2.add(dress, head2);
+  g2.rotation.z = Math.PI;      // she floats head-down
+  animators.push((t)=>{
+    const a = t*0.10;           // same angular speed: he never reaches her
+    g2.position.set(cenP.x + Math.cos(a+2.4)*orbR*1.6, cenP.y + 1 + Math.sin(t*0.24)*1.2, cenP.z + Math.sin(a+2.4)*orbR*1.6);
+    g2.rotation.z = Math.PI + Math.sin(t*0.35)*0.12;
+    arms[0].rotation.z = Math.PI-0.7 + Math.sin(t*0.8)*0.25;
+    arms[1].rotation.z = 0.7 - Math.sin(t*0.8+1)*0.25;
+  });
+  g2.name = 'woman'; REGISTRY.woman = g2;
+}
+/* the green fiddler, drifting across the rooftops */
+{
+  const g = folkGroup(new THREE.Vector3(90, 58, 20));
+  g.scale.setScalar(2.6);
+  const coat = sticker([[-1.4,2.8],[1.2,3.0],[1.8,0],[1.2,-3],[-1.2,-3],[-1.8,0]],
+    { pal:['#2a8a54','#1c4a8e','#8c3040','#7c8036'], outlineW:0.35, inner:0.9 });
+  const head = sticker([[-0.5,3.0],[0.3,3.6],[0.9,3.1],[0.7,2.5],[-0.2,2.4]],
+    { pal:['#3fae74','#4a6cc0','#d85a4a','#ac9a48'], outlineW:0.2, z:0.2, inner:0.8 });  // a green face too
+  const hat2 = sticker([[-0.7,3.4],[0.4,4.0],[1.1,3.5],[0.3,3.25],[-0.4,3.2]],
+    { pal:['#14181a','#0a1240','#28090e','#221c08'], outlineW:0.15, z:0.3 });
+  const fiddle = sticker([[-0.6,0.6],[0.6,0.9],[0.9,0.2],[0.5,-0.5],[-0.5,-0.7],[-0.9,-0.1]],
+    { pal:['#a8652f','#4a5aa0','#b0542c','#a87838'], outlineW:0.2, z:0.5, inner:0.6 });
+  fiddle.position.set(-0.9, 1.2, 0); fiddle.scale.setScalar(1.3);
+  const neck = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 0.16),
+    glassMat({ pal:['#3a2a18','#1c2a60','#3c1c14','#3a2e14'], alpha:1 }));
+  neck.position.set(-2.2, 1.9, 0.55); neck.rotation.z = 0.5;
+  const bow = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.12),
+    glassMat({ pal:['#e8e2d0','#c8d4f2','#f0d0b8','#f0e2b8'], alpha:1 }));
+  bow.position.set(-1.2, 1.6, 0.6);
+  const legsF = [];
+  const lgeo = new THREE.PlaneGeometry(0.4, 2.2); lgeo.translate(0,-1.1,0);
+  for (const lx of [-0.5,0.5]){
+    const l = new THREE.Mesh(lgeo, glassMat({ pal:['#14161a','#0a1240','#28090e','#221c08'], alpha:1 }));
+    l.position.set(lx,-2.9,0.1); g.add(l); legsF.push(l);
+  }
+  g.add(coat, head, hat2, fiddle, neck, bow);
+  animators.push((t)=>{
+    const a = t*2*Math.PI/80;
+    g.position.set(Math.cos(a)*95, 58 + Math.sin(t*0.4)*5 + Math.sin(t*0.13)*8, 20 + Math.sin(a)*95);
+    bow.rotation.z = 0.2 + Math.sin(t*2.6)*0.5;
+    legsF[0].rotation.z = Math.sin(t*0.9)*0.3;
+    legsF[1].rotation.z = -Math.sin(t*0.9+0.4)*0.3;
+    g.rotation.z = Math.sin(t*0.3)*0.1;
+  });
+  g.name = 'fiddler'; REGISTRY.fiddler = g;
+}
+/* the linked lovers, flying the length of the sky */
+{
+  const g = folkGroup(new THREE.Vector3(0, 100, -60));
+  g.scale.setScalar(2.8);
+  // she leads, horizontal, reaching back
+  const her = sticker([[3.4,0.6],[1.2,1.0],[-1.6,0.7],[-3.4,0.9],[-2.6,0.1],[-1.2,-0.4],[1.4,-0.5],[3.0,-0.1]],
+    { pal:['#e8e0f0','#c8d4f8','#f0c8d8','#f0e0c0'], outlineW:0.3, inner:1.1 });
+  const herHead = sticker([[3.2,0.9],[4.0,1.1],[4.4,0.5],[3.9,0.0],[3.2,0.2]],
+    { pal:['#ecd8bc','#c0cef0','#ecc0a0','#ecd4a4'], outlineW:0.18, z:0.2, inner:0.9 });
+  // he follows, darker, holding her hand
+  const him = sticker([[-2.6,-0.6],[-4.6,-0.2],[-7.2,-0.7],[-8.6,-0.4],[-8.0,-1.2],[-6.4,-1.6],[-3.8,-1.5],[-2.4,-1.2]],
+    { pal:['#28324a','#16244e','#4a1c30','#3a3020'], outlineW:0.3, inner:1.0 });
+  const hisHead = sticker([[-2.5,-0.3],[-1.7,-0.1],[-1.3,-0.7],[-1.8,-1.2],[-2.6,-1.0]],
+    { pal:['#e0c8a8','#b0c0e8','#e0b090','#e0c898'], outlineW:0.18, z:0.2, inner:0.9 });
+  const link = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.22),
+    glassMat({ pal:['#ecd8bc','#c0cef0','#ecc0a0','#ecd4a4'], alpha:1 }));
+  link.position.set(-2.2, -0.4, 0.3); link.rotation.z = 0.35;
+  // her trailing scarf
+  const scarf = sticker([[-3.2,0.9],[-5.4,1.6],[-7.4,1.3],[-5.6,0.8],[-4.2,0.5]],
+    { pal:['#c05470','#4a5cb0','#e05848','#c08438'], outlineW:0.15, z:-0.2, alpha:0.9 });
+  g.add(her, herHead, him, hisHead, link, scarf);
+  animators.push((t)=>{
+    const a = t*2*Math.PI/110;
+    g.position.set(Math.cos(a)*260, 100 + Math.sin(a*2)*18 + Math.sin(t*0.3)*4, -60 + Math.sin(a)*130);
+    g.rotation.z = Math.sin(a*2)*0.18 + 0.06*Math.sin(t*0.8);
+    scarf.rotation.z = Math.sin(t*1.1)*0.2;
+  });
+  g.name = 'lovers'; REGISTRY.lovers = g;
+}
+/* the cock, wheeling */
+{
+  const g = folkGroup(new THREE.Vector3(150, 62, 80));
+  g.scale.setScalar(2.2);
+  const body = sticker([[-1.8,0.2],[-0.6,1.2],[1.0,1.3],[2.0,0.4],[1.6,-0.8],[0.2,-1.3],[-1.2,-0.9]],
+    { pal:['#c8552e','#5a4a9e','#e05838','#c87a30'], outlineW:0.3, inner:0.8 });
+  const combP = sticker([[0.9,1.2],[1.2,2.0],[1.6,1.4],[2.0,2.0],[2.3,1.2],[1.4,1.0]],
+    { pal:['#c02430','#7c2a60','#e03a2c','#c04a2c'], outlineW:0.15, z:0.2 });
+  const beak = sticker([[2.0,0.7],[2.9,0.45],[2.0,0.2]],
+    { pal:['#e8b840','#8098d0','#f0a030','#e8c048'], outlineW:0.12, z:0.2, smooth:false });
+  const eyeC = new THREE.Mesh(new THREE.CircleGeometry(0.16, 12),
+    glassMat({ pal:['#141a18','#0c1434','#2a0c10','#241c0a'], alpha:1 }));
+  eyeC.position.set(1.6, 0.75, 0.3);
+  const tails = [];
+  for (let i=0;i<3;i++){
+    const tf = sticker([[0,0],[-1.8,0.9+i*0.4],[-3.0,0.5+i*0.7],[-1.6,0.1]],
+      { pal: i===0? ['#2a8a54','#1c4a8e','#8c3040','#7c8036'] : i===1? ['#2a52b8','#123c8f','#7a2ab0','#c07a2c'] : ['#c8552e','#5a4a9e','#e05838','#c87a30'],
+        outlineW:0.15, z:-0.1-i*0.05, alpha:0.95 });
+    tf.position.set(-1.4, 0.2, 0);
+    g.add(tf); tails.push(tf);
+  }
+  const wing = sticker([[-0.6,0.4],[0.8,0.5],[1.2,-0.2],[0,-0.6],[-0.8,-0.3]],
+    { pal:['#e0b498','#8fa8dc','#e8a880','#e0bc88'], outlineW:0.18, z:0.35, alpha:0.95 });
+  g.add(body, combP, beak, eyeC, wing);
+  animators.push((t)=>{
+    const a = -t*2*Math.PI/55;
+    g.position.set(150*Math.cos(a) + 40, 62 + Math.sin(a*3)*10, 80 + Math.sin(a)*110);
+    wing.rotation.z = Math.sin(t*5)*0.35;
+    tails.forEach((tf,i)=>{ tf.rotation.z = Math.sin(t*1.3+i)*0.12; });
+    g.rotation.z = Math.sin(a*3)*0.15;
+  });
+  g.name = 'cock'; REGISTRY.cock = g;
+}
+/* the little goat, wheeling the other way */
+{
+  const g = folkGroup(new THREE.Vector3(-140, 48, 40));
+  g.scale.setScalar(1.9);
+  const body = sticker([[-2.0,0.6],[-0.4,1.0],[1.4,0.8],[2.2,0.2],[1.8,-0.6],[0,-0.9],[-1.8,-0.5]],
+    { pal:['#eceadf','#b0c2ea','#f0d0c4','#eee0c2'], outlineW:0.28, inner:0.8 });
+  const head = sticker([[2.0,0.7],[3.2,0.9],[3.8,0.3],[3.2,-0.2],[2.2,-0.1]],
+    { pal:['#e2e0d2','#a4b8e4','#e8c4b4','#e6d8b6'], outlineW:0.2, z:0.15, inner:0.7 });
+  for (const sgn of [0,1]){
+    const horn = sticker([[3.0+sgn*0.3,0.9],[3.5+sgn*0.3,1.9],[3.8+sgn*0.3,1.8],[3.4+sgn*0.3,0.85]],
+      { pal:['#b8a880','#8098c8','#c09878','#c0ac78'], outlineW:0.1, z:0.1-sgn*0.05 });
+    g.add(horn);
+  }
+  const legsG = [];
+  const lgeo2 = new THREE.PlaneGeometry(0.28, 1.5); lgeo2.translate(0,-0.75,0);
+  for (const lx of [-1.5,-0.9,0.8,1.5]){
+    const l = new THREE.Mesh(lgeo2, glassMat({ pal:['#d8d4c4','#9cb0dc','#dcbcac','#dcd0ac'], alpha:1 }));
+    l.position.set(lx,-0.7,0.1); g.add(l); legsG.push(l);
+  }
+  g.add(body, head);
+  animators.push((t)=>{
+    const a = t*2*Math.PI/70;
+    g.position.set(-40 + Math.cos(a)*130, 48 + Math.sin(a*2)*12, 40 + Math.sin(a)*90);
+    legsG.forEach((l,i)=>{ l.rotation.z = Math.sin(t*3.2 + i*1.5)*0.4; });
+    g.rotation.z = Math.sin(a*2)*0.12;
+  });
+  g.name = 'goat'; REGISTRY.goat = g;
+}
+// yaw-billboard the folk toward the camera (flatness that always reads)
+animators.push(()=>{
+  for (const g of YAWERS){
+    g.rotation.y = Math.atan2(camera.position.x - g.position.x, camera.position.z - g.position.z);
+  }
+});
+
+/* ============================================================
+   FACET SHIMMER — thousands of drifting shards of stained glass,
+   chunked regionally so translucency sorts acceptably
+   ============================================================ */
+const FACET_FAMS = [
+  ['#2a9d68','#1c4a8e','#a72030','#c79539'],
+  ['#3fae74','#2a52b8','#c83a30','#d0a44a'],
+  ['#d1899a','#3a5a9e','#d16a6e','#e3bc66'],
+  ['#e8e4da','#9fb2e2','#e8b7a8','#e6d3ae'],
+  ['#1e5c47','#0d3580','#7c1322','#a97728'],
+  ['#8fd8b0','#7d97d8','#e07a5a','#e8c87a'],
+];
+const FACETS = { chunks:[], full:[] };
+{
+  const NCHUNK = 8, PER = 600;
+  // sample cloud: a thick shell around the composition + halo near key elements
+  const samples = [];
+  for (let i=0;i<NCHUNK*PER;i++){
+    let p;
+    const roll = rnd();
+    if (roll < 0.24){ // near the canvas elements — but always BEHIND them, never veiling the figures
+      const anchors = [REGISTRY.beastPos, REGISTRY.manPos, REGISTRY.threadMid, REGISTRY.ringCenter, REGISTRY.sprigPos];
+      const a = anchors[Math.floor(rnd()*anchors.length)];
+      p = a.clone().add(new THREE.Vector3(rr(-70,70), rr(-40,70), rr(-100,-18)));
+    } else if (roll < 0.72){ // the village volume
+      const an = rnd()*Math.PI*2, rad = rr(60, 320);
+      p = new THREE.Vector3(Math.cos(an)*rad, rr(-10, 190), Math.sin(an)*rad + 30);
+    } else { // far luminous distance
+      const an = rnd()*Math.PI*2, rad = rr(340, 800);
+      p = new THREE.Vector3(Math.cos(an)*rad, rr(0, 320), Math.sin(an)*rad);
+    }
+    samples.push(p);
+  }
+  // bucket by angle about the centre
+  const buckets = Array.from({length:NCHUNK}, ()=>[]);
+  for (const p of samples){
+    const bi = Math.floor((Math.atan2(p.z-30, p.x)/(Math.PI*2)+0.5)*NCHUNK) % NCHUNK;
+    buckets[bi].push(p);
+  }
+  const quad = new THREE.PlaneGeometry(1,1);
+  const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), E = new THREE.Euler(), SV = new THREE.Vector3();
+  for (const bucket of buckets){
+    const n = bucket.length;
+    if (!n) continue;
+    const cen = bucket.reduce((s,p)=>s.add(p), new THREE.Vector3()).multiplyScalar(1/n);
+    const geo = quad.clone();
+    const c0 = new Float32Array(n*3), c1 = new Float32Array(n*3), c2 = new Float32Array(n*3),
+          c3 = new Float32Array(n*3), misc = new Float32Array(n*2);
+    const mat = glassMat({ transparent:true, depthWrite:false, edge:true, sized:true, fade:0.5 });
+    const im = new THREE.InstancedMesh(geo, mat, n);
+    for (let i=0;i<n;i++){
+      const p = bucket[i];
+      E.set(rr(-0.5,0.5), rr(-0.6,0.6), rr(0, Math.PI));
+      Q.setFromEuler(E);
+      SV.set(rr(2.2, 9), rr(1.6, 7), 1);
+      M.compose(p.clone().sub(cen), Q, SV);
+      im.setMatrixAt(i, M);
+      const fr = rnd();   // white shards rare; deep emeralds common
+      const fi2 = fr<0.24?0 : fr<0.44?1 : fr<0.60?2 : fr<0.68?3 : fr<0.88?4 : 5;
+      const fam = FACET_FAMS[fi2].map(h=>C(h));
+      c0.set([fam[0].r,fam[0].g,fam[0].b], i*3); c1.set([fam[1].r,fam[1].g,fam[1].b], i*3);
+      c2.set([fam[2].r,fam[2].g,fam[2].b], i*3); c3.set([fam[3].r,fam[3].g,fam[3].b], i*3);
+      misc[i*2] = rr(0.06, 0.19); misc[i*2+1] = rr(-0.3, 0.3);
+    }
+    geo.setAttribute('c0', new THREE.InstancedBufferAttribute(c0,3));
+    geo.setAttribute('c1', new THREE.InstancedBufferAttribute(c1,3));
+    geo.setAttribute('c2', new THREE.InstancedBufferAttribute(c2,3));
+    geo.setAttribute('c3', new THREE.InstancedBufferAttribute(c3,3));
+    geo.setAttribute('aMisc', new THREE.InstancedBufferAttribute(misc,2));
+    im.name = 'facets';
+    im.position.copy(cen);
+    im.instanceMatrix.needsUpdate = true;
+    im.frustumCulled = false;
+    scene.add(im);
+    FACETS.chunks.push(im); FACETS.full.push(n);
+  }
+  // the whole shimmer breathes, imperceptibly
+  animators.push((t)=>{
+    for (let i=0;i<FACETS.chunks.length;i++){
+      FACETS.chunks[i].rotation.y = Math.sin(t*0.011 + i)*0.03;
+    }
+  });
+}
+
+/* ============================================================
+   STARS — first stars of the blue night, bright cut points
+   ============================================================ */
+const starState = { mesh:null, full:520 };
+{
+  const N = starState.full;
+  const geo = new THREE.PlaneGeometry(1,1);
+  const mat = glassMat({ pal:['#cfe0ff','#ffffff','#ffd0b0','#ffe8c0'], alpha:0, transparent:true,
+    depthWrite:false, twinkle:true, instJit:true, blending:THREE.AdditiveBlending, fade:0 });
+  const im = new THREE.InstancedMesh(geo, mat, N);
+  const jits = new Float32Array(N);
+  const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), SV = new THREE.Vector3();
+  const ctr = new THREE.Vector3();
+  for (let i=0;i<N;i++){
+    const az = rnd()*Math.PI*2, el = Math.asin(rnd()*0.92 + 0.06), rad = rr(900, 1400);
+    const p = new THREE.Vector3(Math.cos(az)*Math.cos(el)*rad, Math.sin(el)*rad, Math.sin(az)*Math.cos(el)*rad);
+    Q.setFromRotationMatrix(new THREE.Matrix4().lookAt(p, ctr, new THREE.Vector3(0,1,0)));
+    SV.setScalar(rr(1.4, 3.6));
+    M.compose(p, Q, SV);
+    im.setMatrixAt(i, M);
+    jits[i] = rnd();
+  }
+  geo.setAttribute('aIJit', new THREE.InstancedBufferAttribute(jits,1));
+  im.instanceMatrix.needsUpdate = true;
+  im.frustumCulled = false;
+  scene.add(im);
+  im.name = 'stars';
+  starState.mesh = im;
+  animators.push(()=>{ mat.uniforms.uAlpha.value = W.b * 0.95; });
+}
+
+/* ============================================================
+   PETALS — blossom-shreds detaching and RISING (Chagall's gravity)
+   ============================================================ */
+const petalState = { mesh:null, full:700, active:700, seeds:[] };
+{
+  const N = petalState.full;
+  const geo = new THREE.PlaneGeometry(1, 0.62);
+  const mat = glassMat({ pal:['#f2d8de','#c8d4f4','#ffc8b0','#ffe8c2'], alpha:0.85, transparent:true,
+    depthWrite:false, fade:0.4 });
+  const im = new THREE.InstancedMesh(geo, mat, N);
+  im.frustumCulled = false;
+  const springs = [
+    ()=> REGISTRY.sprigPos.clone().add(new THREE.Vector3(rr(-8,8), rr(-6,4), rr(-3,3))),
+    ()=> new THREE.Vector3(rr(-260,260), -20, rr(-200,300)),
+    ()=> REGISTRY.beastPos.clone().add(new THREE.Vector3(rr(-30,30), rr(-25,10), rr(-8,8))),
+  ];
+  for (let i=0;i<N;i++){
+    petalState.seeds.push({
+      born: springs[i%3](),
+      off: rnd(), spd: rr(0.5,1.0), rise: rr(38, 95),
+      swayA: rr(3,10), swayF: rr(0.2,0.5), ph: rnd()*6.28, sc: rr(0.6,1.7),
+    });
+  }
+  im.name = 'petals';
+  scene.add(im);
+  petalState.mesh = im;
+  const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), E = new THREE.Euler(), SV = new THREE.Vector3(), P = new THREE.Vector3();
+  animators.push((t)=>{
+    const activity = 0.45 + W.g*0.25 + W.a*0.45 + W.r*0.15;   // gold sheds most
+    const activeN = Math.floor(petalState.active * activity);
+    for (let i=0;i<petalState.mesh.count;i++){
+      const s = petalState.seeds[i];
+      const cyc = (t*0.033*s.spd + s.off) % 1;
+      const vis = i < activeN;
+      const fadeIn = Math.min(cyc*6, 1) * Math.min((1-cyc)*4, 1);
+      P.set(
+        s.born.x + Math.sin(t*s.swayF + s.ph)*s.swayA*cyc,
+        s.born.y + cyc*s.rise,
+        s.born.z + Math.cos(t*s.swayF*0.8 + s.ph)*s.swayA*cyc*0.7
+      );
+      E.set(Math.sin(t*0.6+s.ph)*0.6, t*0.2*s.spd + s.ph, Math.sin(t*0.5+s.ph*2)*0.8);
+      Q.setFromEuler(E);
+      SV.setScalar(vis ? s.sc * fadeIn : 0.0001);
+      M.compose(P, Q, SV);
+      petalState.mesh.setMatrixAt(i, M);
+    }
+    petalState.mesh.instanceMatrix.needsUpdate = true;
+  });
+}
+
+/* ============================================================
+   FESTIVAL RIBBONS — streaming carmine banners of the red world
+   ============================================================ */
+const ribbonMats = [];
+{
+  const ribbonGroupA = new THREE.Group(), ribbonGroupB = new THREE.Group();
+  scene.add(ribbonGroupA, ribbonGroupB);
+  const RIBPAL = [
+    ['#e03a2c','#8c2260','#ff5838','#e0742c'],
+    ['#ffb03a','#3a5a9e','#ffd76e','#ffcf5e'],
+    ['#c0242c','#4a2a6e','#e03a2c','#c8742c'],
+  ];
+  for (let k=0;k<6;k++){
+    const a0 = rnd()*Math.PI*2, rad = rr(150, 290), y0 = rr(35, 130), turns = rr(1.2, 2.2);
+    const pts = [];
+    for (let s=0;s<=6;s++){
+      const a = a0 + s/6*turns;
+      pts.push(new THREE.Vector3(Math.cos(a)*rad, y0 + Math.sin(s*1.7+k)*22 + s*6, Math.sin(a)*rad + 30));
+    }
+    const strip = fieldRibbon(pts, rr(7,14), [RIBPAL[k%3]]);
+    const mat = glassMat({ transparent:true, depthWrite:false, fade:0.4, side:THREE.DoubleSide });
+    strip.material.dispose();
+    strip.material = mat;
+    strip.name = 'ribbon';
+    ribbonMats.push(mat);
+    (k%2 ? ribbonGroupA : ribbonGroupB).add(strip);
+  }
+  animators.push((t,dt)=>{
+    const w = W.r;
+    for (const m of ribbonMats) m.uniforms.uAlpha.value = w * 0.72;
+    ribbonGroupA.rotation.y += dt*(0.02 + w*0.22);
+    ribbonGroupB.rotation.y -= dt*(0.015 + w*0.18);
+    ribbonGroupA.visible = ribbonGroupB.visible = w > 0.01;
+  });
+}
+
+/* ============================================================
+   WINDOW-GLOW DRIFT — loosed lamplight wandering the blue night
+   ============================================================ */
+{
+  const N = 44;
+  const geo = new THREE.PlaneGeometry(2.2, 2.2);
+  const mat = glassMat({ pal:['#ffd98a','#ffd98a','#ffb890','#ffe8b0'], alpha:0, transparent:true,
+    depthWrite:false, blending:THREE.AdditiveBlending, twinkle:true, instJit:true, fade:0.3 });
+  const im = new THREE.InstancedMesh(geo, mat, N);
+  im.frustumCulled = false;
+  const jits = new Float32Array(N);
+  const seeds = [];
+  for (let i=0;i<N;i++){
+    const h = houses[Math.floor(rnd()*houses.length)];
+    const base = h.g.getWorldPosition(new THREE.Vector3());
+    seeds.push({ base, ph: rnd()*6.28, ra: rr(4, 18), sp: rr(0.05, 0.16) });
+    jits[i] = rnd();
+  }
+  geo.setAttribute('aIJit', new THREE.InstancedBufferAttribute(jits,1));
+  scene.add(im);
+  const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), SV = new THREE.Vector3(), P = new THREE.Vector3();
+  animators.push((t)=>{
+    mat.uniforms.uAlpha.value = W.b * 0.5;
+    im.visible = W.b > 0.01;
+    if (!im.visible) return;
+    for (let i=0;i<N;i++){
+      const s = seeds[i];
+      P.set(
+        s.base.x + Math.sin(t*s.sp + s.ph)*s.ra,
+        s.base.y + 3 + Math.sin(t*s.sp*0.7 + s.ph*2)*s.ra*0.5 + Math.sin(t*0.4+s.ph)*1.5,
+        s.base.z + Math.cos(t*s.sp*0.85 + s.ph)*s.ra
+      );
+      Q.copy(camera.quaternion);   // soft lights face the viewer
+      SV.setScalar(1 + 0.4*Math.sin(t*0.9 + s.ph*3));
+      M.compose(P, Q, SV);
+      im.setMatrixAt(i, M);
+    }
+    im.instanceMatrix.needsUpdate = true;
+  });
+}
+
+/* ============================================================
+   THE CANVAS WEAVE — a breath of painted cloth over the first frame
+   ============================================================ */
+const overlayScene = new THREE.Scene();
+const overlayCam = new THREE.OrthographicCamera(-1,1,1,-1,0,1);
+const weaveUniforms = { uAmt:{value:1}, uRes:{value:new THREE.Vector2(window.innerWidth, window.innerHeight)} };
+{
+  const weaveMat = new THREE.ShaderMaterial({
+    uniforms: weaveUniforms, transparent:true, depthTest:false, depthWrite:false,
+    vertexShader:`varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,0.,1.); }`,
+    fragmentShader:`
+      uniform float uAmt; uniform vec2 uRes; varying vec2 vUv;
+      void main(){
+        vec2 px = vUv*uRes;
+        float wv = (sin(px.x*2.6)*0.5+0.5)*(sin(px.y*2.6)*0.5+0.5);
+        float vig = smoothstep(0.42, 0.95, length(vUv-0.5)*1.25);
+        float a = uAmt*(0.025 + 0.038*wv) + vig*(0.20*uAmt + 0.10);
+        gl_FragColor = vec4(vec3(0.90,0.87,0.78)*(1.0-vig*0.85), a);
+      }`,
+  });
+  overlayScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2), weaveMat));
+}
+let weaveAmt = 1;
+
+/* ============================================================
+   THE TURNING OF THE WORLDS — green → blue → red → gold → green
+   ============================================================ */
+let phaseAuto = true, phaseTarget = 0, phaseValue = 0, scrubbing = false;
+const worldSlider = document.getElementById('world');
+function updatePhase(dt){
+  if (phaseAuto){
+    phaseValue = (phaseValue + dt*4/PHASE_CYCLE_SEC) % 4;
+  } else {
+    const d = ((phaseTarget - phaseValue + 2) % 4 + 4) % 4 - 2;
+    const mv = Math.sign(d) * Math.min(Math.abs(d), dt*0.5);
+    phaseValue = ((phaseValue + mv) % 4 + 4) % 4;
+  }
+  GU.uPhase.value = phaseValue;
+  if (!scrubbing) worldSlider.value = String(phaseValue);
+}
+const BG_PAL  = [C('#0a1f1c'), C('#050d24'), C('#2a060c'), C('#241606')];
+const HOR_PAL = [C('#16453a'), C('#0a2a5e'), C('#6e1120'), C('#a9782d')];
+function updateWorlds(){
+  const p = phaseValue;
+  let g = phaseWeight(p,0), b = phaseWeight(p,1), r = phaseWeight(p,2), a = phaseWeight(p,3);
+  const s = g+b+r+a; g/=s; b/=s; r/=s; a/=s;
+  W.g=g; W.b=b; W.r=r; W.a=a;
+  GU.uNight.value = b;
+  scene.background.setRGB(
+    BG_PAL[0].r*g + BG_PAL[1].r*b + BG_PAL[2].r*r + BG_PAL[3].r*a,
+    BG_PAL[0].g*g + BG_PAL[1].g*b + BG_PAL[2].g*r + BG_PAL[3].g*a,
+    BG_PAL[0].b*g + BG_PAL[1].b*b + BG_PAL[2].b*r + BG_PAL[3].b*a);
+  GU.uHorizon.value.setRGB(
+    HOR_PAL[0].r*g + HOR_PAL[1].r*b + HOR_PAL[2].r*r + HOR_PAL[3].r*a,
+    HOR_PAL[0].g*g + HOR_PAL[1].g*b + HOR_PAL[2].g*r + HOR_PAL[3].g*a,
+    HOR_PAL[0].b*g + HOR_PAL[1].b*b + HOR_PAL[2].b*r + HOR_PAL[3].b*a);
+}
+
+/* ============================================================
+   DREAM-FLIGHT — the drift path threading the whole composition
+   ============================================================ */
+const UP = new THREE.Vector3(0,1,0);
+const midEyes = REGISTRY.beastEye.clone().lerp(REGISTRY.manEye, 0.5);
+const path = new THREE.CatmullRomCurve3([
+  CAM0.pos.clone(),
+  new THREE.Vector3(4, 15, 108),
+  new THREE.Vector3(midEyes.x, midEyes.y+1, midEyes.z+6),      // along the luminous thread
+  new THREE.Vector3(-22, 26, 52),                              // past the beast's cheek, the milkmaid
+  new THREE.Vector3(-6, 44, 8),
+  REGISTRY.ringCenter.clone(),                                 // up through the ring of houses
+  new THREE.Vector3(30, 100, -150),
+  new THREE.Vector3(45, 85, -300),                             // beneath the great turning circle
+  new THREE.Vector3(150, 72, -170),
+  new THREE.Vector3(235, 48, 60),
+  new THREE.Vector3(165, 42, 235),                             // the wide overview: one canvas again
+  new THREE.Vector3(30, 30, 265),
+  new THREE.Vector3(-135, 42, 210),
+  new THREE.Vector3(-195, 52, 30),
+  new THREE.Vector3(-110, 30, 118),
+], true, 'centripetal', 0.5);
+const pathLen = path.getLength();
+const POIS = [
+  { p: midEyes, r: 55, w: 0.8 },
+  { p: REGISTRY.ringCenter, r: 95, w: 0.55 },
+  { p: REGISTRY.wheelHub.clone().add(new THREE.Vector3(0,110,0)), r: 340, w: 0.5 },
+  { p: REGISTRY.sprigPos, r: 45, w: 0.6 },
+  { p: new THREE.Vector3(0, 55, 0), r: 380, w: 0.30 },   // the village itself, from afar
+];
+let mode = 'hold';            // hold | drift | free | fly | pose
+let holdT = HOLD_SEC;
+const drift = { u: 0, speed: 1 };
+const steer = { yaw:0, pitch:0, tYaw:0, tPitch:0 };
+const free = { yaw:0, pitch:0, vel:new THREE.Vector3() };
+let fly = null;
+const posePos = new THREE.Vector3(), poseQ = new THREE.Quaternion();
+const lookSmooth = new THREE.Vector3().copy(CAM0.target);
+const keys = {};
+let dragging = false;
+
+const _m4 = new THREE.Matrix4(), _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q1 = new THREE.Quaternion();
+function poseQuat(pos, look){
+  _m4.lookAt(pos, look, UP);
+  return new THREE.Quaternion().setFromRotationMatrix(_m4);
+}
+function flyTo(pos, look, dur, after){
+  fly = { p0:camera.position.clone(), q0:camera.quaternion.clone(),
+          p1:pos.clone(), q1:poseQuat(pos, look), t:0, dur, after };
+  mode = 'fly';
+}
+function nearestU(){
+  let best = 0, bd = Infinity;
+  for (let i=0;i<300;i++){
+    const u = i/300;
+    path.getPointAt(u, _v1);
+    const d = _v1.distanceToSquared(camera.position);
+    if (d < bd){ bd = d; best = u; }
+  }
+  return best;
+}
+function updateCamera(t, dt){
+  if (mode === 'hold'){
+    camera.position.copy(CAM0.pos);
+    camera.lookAt(CAM0.target);
+    lookSmooth.copy(CAM0.target);
+    holdT -= dt;
+    if (holdT <= 0){ mode = 'drift'; }
+    return;
+  }
+  if (mode === 'fly'){
+    fly.t += dt;
+    let k = THREE.MathUtils.clamp(fly.t / fly.dur, 0, 1);
+    k = k*k*k*(k*(k*6-15)+10);
+    camera.position.lerpVectors(fly.p0, fly.p1, k);
+    camera.quaternion.slerpQuaternions(fly.q0, fly.q1, k);
+    if (fly.t >= fly.dur){ const after = fly.after; fly = null; after && after(); }
+    return;
+  }
+  if (mode === 'pose'){
+    camera.position.set(
+      posePos.x + Math.sin(t*0.31)*0.5,
+      posePos.y + Math.sin(t*0.5)*0.55,
+      posePos.z + Math.sin(t*0.23+1)*0.5);
+    camera.quaternion.copy(poseQ);
+    camera.rotateY(Math.sin(t*0.17)*0.01 + steer.yaw);
+    camera.rotateX(Math.sin(t*0.13)*0.008 + steer.pitch);
+    decaySteer(dt);
+    return;
+  }
+  if (mode === 'free'){
+    camera.quaternion.setFromEuler(new THREE.Euler(free.pitch, free.yaw, 0, 'YXZ'));
+    const sp = 26 * (0.3 + drift.speed) * ((keys['shift'])? 3 : 1);
+    camera.getWorldDirection(_v1);
+    _v2.crossVectors(_v1, UP).normalize();
+    const acc = new THREE.Vector3();
+    if (keys['w'] || keys['arrowup'])    acc.add(_v1);
+    if (keys['s'] || keys['arrowdown'])  acc.sub(_v1);
+    if (keys['d'] || keys['arrowright']) acc.add(_v2);
+    if (keys['a'] || keys['arrowleft'])  acc.sub(_v2);
+    if (keys['e'] || keys['r'])          acc.add(UP);
+    if (keys['q'] || keys['f2'])         acc.sub(UP);
+    if (acc.lengthSq() > 0) acc.normalize().multiplyScalar(sp);
+    free.vel.lerp(acc, 1 - Math.exp(-dt*4));
+    camera.position.addScaledVector(free.vel, dt);
+    return;
+  }
+  // drift
+  drift.u = (drift.u + dt * drift.speed * 5.4 / pathLen) % 1;
+  path.getPointAt(drift.u, _v1);
+  camera.position.lerp(_v1, 1 - Math.exp(-dt*2.2));
+  path.getPointAt((drift.u + 0.014) % 1, _v2);          // look ahead
+  for (const poi of POIS){
+    const d = camera.position.distanceTo(poi.p);
+    const infl = poi.w * Math.exp(-(d/poi.r)*(d/poi.r));
+    _v2.lerp(poi.p, infl);
+  }
+  _v2.y = Math.max(_v2.y, camera.position.y - 4);       // the dream looks outward, not at its feet
+  lookSmooth.lerp(_v2, 1 - Math.exp(-dt*1.8));
+  camera.lookAt(lookSmooth);
+  camera.rotateY(steer.yaw);
+  camera.rotateX(steer.pitch);
+  decaySteer(dt);
+}
+function decaySteer(dt){
+  if (!dragging){
+    steer.tYaw *= Math.exp(-dt/2.5);
+    steer.tPitch *= Math.exp(-dt/2.5);
+  }
+  steer.yaw += (steer.tYaw - steer.yaw) * (1 - Math.exp(-dt*5));
+  steer.pitch += (steer.tPitch - steer.pitch) * (1 - Math.exp(-dt*5));
+}
+
+/* ============================================================
+   PRESETS
+   ============================================================ */
+const PRESETS = [
+  { pos:CAM0.pos, look:CAM0.target, after:'hold' },                                     // the opening canvas
+  { dyn(){ const axis = REGISTRY.manEye.clone().sub(REGISTRY.beastEye);
+           const perp = new THREE.Vector3(-axis.z, 0, axis.x).normalize().multiplyScalar(42);
+           if (perp.z < 0) perp.negate();
+           return { pos: midEyes.clone().add(perp).add(new THREE.Vector3(0,3,0)), look: midEyes.clone().add(new THREE.Vector3(0,1,0)) }; } }, // eye to eye
+  { dyn(){ return { pos: REGISTRY.ringCenter.clone().add(new THREE.Vector3(0,2,16)),
+                    look: REGISTRY.wheelHub.clone().add(new THREE.Vector3(0,110,0)) }; } },             // inside the ring
+  { dyn(){ return { pos: new THREE.Vector3(REGISTRY.wheelHub.x, 85, REGISTRY.wheelHub.z+330),
+                    look: new THREE.Vector3(REGISTRY.wheelHub.x, REGISTRY.wheelHub.y+125, REGISTRY.wheelHub.z) }; } }, // beneath the wheel
+  { pos:new THREE.Vector3(-240,85,380), look:new THREE.Vector3(20,40,-60), phase:1 },   // blue-night vista
+  { pos:new THREE.Vector3(140,66,-30), look:new THREE.Vector3(-40,38,-100), phase:2 },  // burning festival
+];
+function goPreset(i, jump=false){
+  const pr = PRESETS[i];
+  const tgt = pr.dyn ? pr.dyn() : pr;
+  fovTarget = CAM0.fov;
+  if (jump){ camera.fov = CAM0.fov; camera.updateProjectionMatrix(); }
+  if (pr.phase !== undefined){ phaseAuto = false; phaseTarget = pr.phase; if (jump) phaseValue = pr.phase; setAutoUI(); }
+  if (jump){
+    camera.position.copy(tgt.pos);
+    camera.quaternion.copy(poseQuat(tgt.pos, tgt.look));
+    if (pr.after === 'hold'){ mode='hold'; holdT = 2.2; drift.u = 0; }
+    else { mode='pose'; posePos.copy(camera.position); poseQ.copy(camera.quaternion); }
+    setModeUI();
+    return;
+  }
+  flyTo(tgt.pos, tgt.look, 3.0, ()=>{
+    if (pr.after === 'hold'){ mode='hold'; holdT = 2.2; drift.u = 0; weaveAmt = Math.max(weaveAmt, 0.85); }
+    else { mode='pose'; posePos.copy(camera.position); poseQ.copy(camera.quaternion); }
+    setModeUI();
+  });
+  setModeUI();
+}
+function resetAll(){
+  phaseAuto = true; phaseValue = 0; phaseTarget = 0;
+  steer.yaw = steer.pitch = steer.tYaw = steer.tPitch = 0;
+  free.vel.set(0,0,0);
+  weaveAmt = 1;
+  mode = 'hold'; holdT = HOLD_SEC; drift.u = 0;
+  fovTarget = CAM0.fov; camera.fov = CAM0.fov; camera.updateProjectionMatrix();
+  camera.position.copy(CAM0.pos); camera.lookAt(CAM0.target);
+  lookSmooth.copy(CAM0.target);
+  setAutoUI(); setModeUI();
+}
+
+/* ============================================================
+   INPUT & UI
+   ============================================================ */
+const ui = document.getElementById('ui');
+const el = (id)=> document.getElementById(id);
+let photo = false, uiHover = false, idleT = 0;
+ui.addEventListener('pointerenter', ()=> uiHover = true);
+ui.addEventListener('pointerleave', ()=> uiHover = false);
+window.addEventListener('pointermove', ()=>{ idleT = 0; if (!photo) ui.classList.add('show'); });
+
+renderer.domElement.addEventListener('pointerdown', (e)=>{
+  if (e.button !== 0) return;
+  dragging = true;
+  renderer.domElement.setPointerCapture(e.pointerId);
+});
+renderer.domElement.addEventListener('pointermove', (e)=>{
+  if (!dragging) return;
+  if (mode === 'free'){
+    free.yaw   -= e.movementX * 0.0032;
+    free.pitch = THREE.MathUtils.clamp(free.pitch - e.movementY*0.0032, -1.35, 1.35);
+  } else {
+    steer.tYaw   = THREE.MathUtils.clamp(steer.tYaw - e.movementX*0.0022, -0.9, 0.9);
+    steer.tPitch = THREE.MathUtils.clamp(steer.tPitch - e.movementY*0.0022, -0.6, 0.6);
+  }
+});
+window.addEventListener('pointerup', ()=> dragging = false);
+
+/* mouse wheel & trackpad pinch — a dream-camera lens zoom (works in every mode) */
+let fovTarget = CAM0.fov;
+renderer.domElement.addEventListener('wheel', (e)=>{
+  e.preventDefault();
+  const k = e.ctrlKey ? 0.012 : 0.0017;          // ctrlKey = macOS pinch gesture
+  fovTarget = THREE.MathUtils.clamp(fovTarget * Math.exp(e.deltaY * k), 18, 75);
+}, { passive:false });
+
+function setModeUI(){
+  el('bDrift').classList.toggle('on', mode==='drift' || mode==='hold' || (mode==='fly'));
+  el('bFree').classList.toggle('on', mode==='free');
+}
+function setAutoUI(){ el('bAuto').classList.toggle('on', phaseAuto); }
+function enterFree(){
+  const e = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ');
+  free.yaw = e.y; free.pitch = e.x; free.vel.set(0,0,0);
+  mode = 'free'; setModeUI();
+}
+function enterDrift(){
+  drift.u = nearestU();
+  mode = 'drift'; setModeUI();
+}
+el('bDrift').addEventListener('click', enterDrift);
+el('bFree').addEventListener('click', ()=> mode==='free' ? enterDrift() : enterFree());
+el('bReset').addEventListener('click', resetAll);
+el('bAuto').addEventListener('click', ()=>{ phaseAuto = true; setAutoUI(); });
+worldSlider.addEventListener('pointerdown', ()=> scrubbing = true);
+worldSlider.addEventListener('pointerup', ()=> scrubbing = false);
+worldSlider.addEventListener('input', ()=>{
+  phaseAuto = false; phaseTarget = parseFloat(worldSlider.value); setAutoUI();
+});
+el('speed').addEventListener('input', ()=>{ drift.speed = parseFloat(el('speed').value); });
+document.querySelectorAll('#presetRow button').forEach(b=>{
+  b.addEventListener('click', ()=> goPreset(parseInt(b.dataset.pre)));
+});
+el('bPhoto').addEventListener('click', togglePhoto);
+function togglePhoto(){
+  photo = !photo;
+  document.body.classList.toggle('photo', photo);
+  ui.classList.toggle('gone', photo);
+  if (!photo) ui.classList.add('show');
+}
+
+/* density (touch) & quality */
+const DENSITY = { fine:{ size:0.62, count:1 }, bold:{ size:1.7, count:0.45 } };
+let densityKey = 'fine';
+const QUAL = [
+  { name:'high', dpr:2,   q:1 },
+  { name:'med',  dpr:1.5, q:0.55 },
+  { name:'low',  dpr:1.2, q:0.32 },
+];
+let qualIdx = 0;
+function applyPerf(){
+  const d = DENSITY[densityKey], Qv = QUAL[qualIdx];
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, Qv.dpr));
+  for (let i=0;i<FACETS.chunks.length;i++){
+    FACETS.chunks[i].count = Math.max(8, Math.floor(FACETS.full[i] * d.count * Qv.q));
+    FACETS.chunks[i].material.uniforms.uSize.value = d.size;
+  }
+  starState.mesh.count = Math.floor(starState.full * Math.max(Qv.q, 0.4));
+  petalState.mesh.count = Math.floor(petalState.full * Math.max(Qv.q, 0.35));
+  petalState.active = petalState.mesh.count;
+  for (const fm of REGISTRY.farMeshes) fm.count = Math.floor(90 * Math.max(Qv.q, 0.5));
+}
+el('bTouch').addEventListener('click', ()=>{
+  densityKey = densityKey==='fine' ? 'bold' : 'fine';
+  el('bTouch').textContent = densityKey;
+  applyPerf();
+});
+el('bQual').addEventListener('click', ()=>{
+  qualIdx = (qualIdx+1) % QUAL.length;
+  el('bQual').textContent = 'quality · ' + QUAL[qualIdx].name;
+  applyPerf();
+});
+applyPerf();
+
+window.addEventListener('keydown', (e)=>{
+  const k = e.key.toLowerCase();
+  keys[k] = true;
+  if (e.shiftKey) keys['shift'] = true;
+  if (k >= '1' && k <= '6') goPreset(parseInt(k)-1);
+  else if (k === 'f') mode==='free' ? enterDrift() : enterFree();
+  else if (k === 'r') resetAll();
+  else if (k === 'p') togglePhoto();
+  else if (k === ' '){
+    e.preventDefault();
+    if (mode === 'drift'){ mode='pose'; posePos.copy(camera.position); poseQ.copy(camera.quaternion); }
+    else if (mode !== 'free') enterDrift();
+    setModeUI();
+  }
+});
+window.addEventListener('keyup', (e)=>{
+  keys[e.key.toLowerCase()] = false;
+  if (!e.shiftKey) keys['shift'] = false;
+});
+window.addEventListener('resize', ()=>{
+  camera.aspect = window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  weaveUniforms.uRes.value.set(window.innerWidth, window.innerHeight);
+});
+
+/* ============================================================
+   MAIN LOOP
+   ============================================================ */
+const clock = new THREE.Clock();
+let tAcc = 0, TWARP = 0, fpsAvg = 60;
+renderer.autoClear = false;
+function frame(){
+  const dt = Math.min(clock.getDelta(), 0.05);
+  fpsAvg = fpsAvg*0.97 + (dt>0 ? 1/dt : 60)*0.03;
+  tAcc += dt;
+  const t = tAcc + TWARP;
+  GU.uTime.value = t;
+  updatePhase(dt);
+  updateWorlds();
+  updateCamera(t, dt);
+  if (Math.abs(fovTarget - camera.fov) > 0.005){
+    camera.fov += (fovTarget - camera.fov) * (1 - Math.exp(-dt*6));
+    camera.updateProjectionMatrix();
+  }
+  GU.uCam.value.copy(camera.position);
+  for (const fn of animators) fn(t, dt);
+  // weave: full during the held canvas, then it dissolves into depth
+  weaveAmt += ((mode==='hold' ? 1 : 0) - weaveAmt) * (mode==='hold' ? 1 : (1 - Math.exp(-dt*0.5)));
+  weaveUniforms.uAmt.value = weaveAmt;
+  // idle UI fade
+  idleT += dt;
+  if (idleT > 4.5 && !uiHover) ui.classList.remove('show');
+  renderer.clear();
+  renderer.render(scene, camera);
+  renderer.render(overlayScene, overlayCam);
+}
+/* deep links for stills & headless verification:
+   ?t=sec  ?phase=0..4  ?u=0..1  ?preset=1..6  ?photo=1 */
+{
+  const Qp = new URLSearchParams(location.search);
+  if (Qp.has('phase')){ phaseAuto = false; phaseTarget = phaseValue = parseFloat(Qp.get('phase')); }
+  if (Qp.has('t')){
+    const tt = parseFloat(Qp.get('t'));
+    TWARP = tt;
+    if (phaseAuto) phaseValue = (tt*4/PHASE_CYCLE_SEC) % 4;
+    if (tt > HOLD_SEC){
+      mode = 'drift'; holdT = 0; weaveAmt = 0;
+      drift.u = (((tt - HOLD_SEC) * 5.4) / pathLen) % 1;
+      path.getPointAt(drift.u, camera.position);
+      path.getPointAt((drift.u + 0.014) % 1, lookSmooth);
+    }
+  }
+  if (Qp.has('u')){
+    mode = 'drift'; holdT = 0; weaveAmt = 0;
+    drift.u = parseFloat(Qp.get('u')) % 1;
+    path.getPointAt(drift.u, camera.position);
+    path.getPointAt((drift.u + 0.014) % 1, lookSmooth);
+  }
+  if (Qp.has('preset')){ weaveAmt = 0; goPreset(parseInt(Qp.get('preset')) - 1, true); }
+  if (Qp.has('photo')) togglePhoto();
+}
+renderer.setAnimationLoop(frame);
+setModeUI(); setAutoUI();
+
+/* verification rig (drives only what a viewer could) */
+window.DBG = {
+  phase(v){ if (v===undefined) return phaseValue;
+    phaseAuto = false; phaseTarget = v; phaseValue = v; setAutoUI(); },
+  auto(){ phaseAuto = true; setAutoUI(); },
+  preset: goPreset,
+  reset: resetAll,
+  u(v){ if (v===undefined) return drift.u; drift.u = v; mode='drift'; setModeUI(); },
+  warp(s){ TWARP += s; },
+  cam(){ return { pos:camera.position.toArray().map(x=>+x.toFixed(1)), mode, u:+drift.u.toFixed(3), fov:+camera.fov.toFixed(1), fps:+fpsAvg.toFixed(1) }; },
+  holdOff(){ holdT = 0.01; },
+  pick(u, nx, ny){
+    path.getPointAt(u, camera.position);
+    path.getPointAt((u+0.014)%1, _v1);
+    _v1.y = Math.max(_v1.y, camera.position.y - 4);
+    camera.lookAt(_v1);
+    camera.updateMatrixWorld(true);
+    const rc = new THREE.Raycaster();
+    rc.setFromCamera(new THREE.Vector2(nx, ny), camera);
+    return rc.intersectObjects(scene.children, true).slice(0,8).map(h=>{
+      let n='?', o=h.object;
+      while (o){ if (o.name){ n=o.name; break; } o=o.parent; }
+      return n + '@' + h.distance.toFixed(0);
+    });
+  },
+};
+</script>
+</body>
+</html>
